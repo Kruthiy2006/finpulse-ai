@@ -1,0 +1,671 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0F172A" />
+  <title>FinPulse AI — Smart Grocery &amp; Household Finance</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Auth View -->
+  <main id="auth-view" class="auth-shell hidden">
+    <section class="auth-hero">
+      <div class="brand-pill">
+        <span class="brand-dot"></span>
+        <span>FinPulse AI</span>
+      </div>
+      <h1>Your grocery cart and monthly budget, in one smart loop.</h1>
+      <p class="hero-copy">
+        Import bank &amp; UPI statements in one click, auto-build recurring Zepto carts with weekly cap alerts, and ask a local AI advisor for concrete ₹ savings.
+      </p>
+      <div class="hero-highlights">
+        <div class="highlight-card">
+          <strong>Auto-Categorized UPI CSV</strong>
+          <span>Deduped imports for Zepto, Swiggy, BESCOM, Apollo &amp; more.</span>
+        </div>
+        <div class="highlight-card">
+          <strong>Adaptive Zepto Cart</strong>
+          <span>Brand swaps and removals train your recurring SKU cadence.</span>
+        </div>
+        <div class="highlight-card">
+          <strong>Local Ollama Guidance</strong>
+          <span>Grounded advice using real income, spend, and cart history.</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="auth-card">
+      <div class="segmented-tabs" role="tablist">
+        <button id="tab-login-btn" class="seg-btn active" type="button" data-auth-tab="login">Log In</button>
+        <button id="tab-signup-btn" class="seg-btn" type="button" data-auth-tab="signup">Sign Up</button>
+      </div>
+
+      <form id="login-form" class="auth-form">
+        <div class="field">
+          <label for="login-email">Email</label>
+          <input id="login-email" type="email" required placeholder="you@example.com" autocomplete="email" />
+        </div>
+        <div class="field">
+          <label for="login-password">Password</label>
+          <input id="login-password" type="password" required minlength="8" placeholder="At least 8 characters" autocomplete="current-password" />
+        </div>
+        <button type="submit" class="btn btn-primary btn-full">Log In</button>
+      </form>
+
+      <form id="signup-form" class="auth-form hidden">
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="signup-name">Full Name</label>
+            <input id="signup-name" type="text" placeholder="Ananya Rao" autocomplete="name" />
+          </div>
+          <div class="field">
+            <label for="signup-city">City</label>
+            <input id="signup-city" type="text" placeholder="Bengaluru" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="signup-email">Email</label>
+          <input id="signup-email" type="email" required placeholder="you@example.com" autocomplete="email" />
+        </div>
+        <div class="field">
+          <label for="signup-password">Password</label>
+          <input id="signup-password" type="password" required minlength="8" placeholder="Min 8 characters" autocomplete="new-password" />
+        </div>
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="signup-income">Monthly Income (₹)</label>
+            <input id="signup-income" type="number" min="0" step="100" value="90000" />
+          </div>
+          <div class="field">
+            <label for="signup-cap">Weekly Grocery Cap (₹)</label>
+            <input id="signup-cap" type="number" min="0" step="50" value="2500" />
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-full">Create Account</button>
+      </form>
+    </section>
+  </main>
+
+  <!-- Authenticated App Shell -->
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-pill compact">
+          <span class="brand-dot"></span>
+          <span>FinPulse AI</span>
+        </div>
+        <nav class="nav-tabs" aria-label="Primary">
+          <button class="nav-btn active" type="button" data-panel="overview">Overview</button>
+          <button class="nav-btn" type="button" data-panel="expenses">Expenses &amp; CSV</button>
+          <button class="nav-btn" type="button" data-panel="smart-cart">Zepto Auto-Cart</button>
+          <button class="nav-btn" type="button" data-panel="guidance">Money Guidance</button>
+          <button class="nav-btn" type="button" data-panel="profile">Profile &amp; Budget</button>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <span id="header-ai-badge" class="badge badge-neutral" title="Active AI guidance engine">Rule Engine</span>
+        <div class="user-chip">
+          <span id="header-user-name">User</span>
+          <span id="header-user-city" class="city-badge"></span>
+        </div>
+        <button id="logout-btn" class="btn btn-ghost btn-sm" type="button">Log Out</button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- KPI Summary Strip -->
+      <section class="kpi-strip">
+        <article class="kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Monthly Income</span>
+            <span id="kpi-income-badge" class="badge badge-neutral">Baseline</span>
+          </div>
+          <strong id="kpi-income" class="kpi-value">₹0</strong>
+          <span class="kpi-sub">Configured baseline</span>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Spent This Month</span>
+            <span id="kpi-month-badge" class="badge badge-neutral">0% used</span>
+          </div>
+          <strong id="kpi-month-spend" class="kpi-value">₹0</strong>
+          <span id="kpi-remaining" class="kpi-sub">Remaining: ₹0</span>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Weekly Grocery Cap</span>
+            <span id="kpi-weekly-badge" class="badge badge-neutral">0% cap</span>
+          </div>
+          <strong id="kpi-weekly-cap" class="kpi-value">₹0</strong>
+          <span id="kpi-week-spend" class="kpi-sub">Spent this week: ₹0</span>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Active Zepto Cart</span>
+            <span id="kpi-cart-badge" class="badge badge-neutral">Empty</span>
+          </div>
+          <strong id="kpi-cart-total" class="kpi-value">₹0</strong>
+          <span id="kpi-cart-status" class="kpi-sub">No active draft</span>
+        </article>
+      </section>
+
+      <!-- Overview Panel -->
+      <section id="panel-overview" class="panel">
+        <div class="grid-2" style="margin-bottom: 18px;">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Safe to Spend Today</h2>
+                <p id="overview-safe-sub" class="muted">Daily discretionary allowance after fixed bills, savings target &amp; MTD spend.</p>
+              </div>
+              <span id="overview-safe-badge" class="badge badge-success">On Track</span>
+            </div>
+            <div class="savings-banner" id="overview-safe-banner">
+              <span>Daily Safe Limit</span>
+              <strong id="overview-safe-today">₹0.00 / day</strong>
+            </div>
+            <div id="overview-safe-breakdown" class="cart-meta-strip" style="margin-bottom: 0;"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Income &amp; Weekly Grocery Pacing</h2>
+                <p class="muted">Monthly income vs. spend and combined Zepto + CSV weekly grocery utilization.</p>
+              </div>
+            </div>
+            <div class="budget-bars" style="margin-top: 4px;">
+              <div class="budget-bar-item">
+                <div class="budget-bar-top">
+                  <span>Monthly Income vs. Spend</span>
+                  <span id="overview-income-label">₹0 / ₹90,000</span>
+                </div>
+                <div class="progress-track">
+                  <div id="overview-income-bar" class="progress-fill" style="width: 0%"></div>
+                </div>
+                <div id="overview-income-sub" class="muted" style="font-size: 0.8rem;"></div>
+              </div>
+
+              <div class="budget-bar-item">
+                <div class="budget-bar-top">
+                  <span>Weekly Grocery Cap Utilization</span>
+                  <span id="overview-grocery-label">₹0 / ₹3,000</span>
+                </div>
+                <div class="progress-track">
+                  <div id="overview-grocery-bar" class="progress-fill" style="width: 0%"></div>
+                </div>
+                <div id="overview-grocery-sub" class="muted" style="font-size: 0.8rem;"></div>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <div class="grid-2" style="margin-bottom: 18px;">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Category Spend Breakdown</h2>
+                <p class="muted">Month-to-date expense distribution across categories.</p>
+              </div>
+              <span id="overview-donut-badge" class="badge badge-neutral">0 Categories</span>
+            </div>
+            <div id="overview-donut-chart" class="chart-donut-wrap"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>7-Day Spend Pace</h2>
+                <p class="muted">Daily outflow over the last 7 days vs. daily safe limit.</p>
+              </div>
+              <span id="overview-spark-badge" class="badge badge-neutral">7d Total ₹0</span>
+            </div>
+            <div id="overview-sparkline-chart" class="chart-spark-wrap"></div>
+          </article>
+        </div>
+
+        <div class="grid-2">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Quick Actions &amp; Top Categories</h2>
+                <p class="muted">Import statements, build your weekly Zepto cart, or inspect top spending categories.</p>
+              </div>
+            </div>
+            <div class="quick-actions">
+              <button id="quick-sample-csv-btn" class="btn btn-primary" type="button">One-Click Sample Bank/UPI CSV Import</button>
+              <button id="quick-autobuild-btn" class="btn btn-secondary" type="button">Auto-Build Zepto Cart</button>
+              <button class="btn btn-ghost" type="button" data-jump-panel="guidance">Open Money Guidance</button>
+            </div>
+            <div id="overview-budget-bars" class="budget-bars"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Top Savings Opportunities</h2>
+                <p id="overview-guidance-headline" class="muted">Loading personalized savings summary…</p>
+              </div>
+              <span id="overview-guidance-badge" class="badge badge-neutral">Rule Fallback</span>
+            </div>
+            <div id="overview-suggestions" class="suggestion-list"></div>
+          </article>
+        </div>
+
+        <article id="overview-recurring-card" class="card" style="margin-top: 18px;">
+          <div class="card-header">
+            <div>
+              <h2>Fixed Monthly Commitments</h2>
+              <p class="muted">Recurring monthly bills &amp; subscriptions detected from your SQLite expenses.</p>
+            </div>
+            <span id="overview-recurring-total" class="badge badge-neutral">₹0.00 / mo</span>
+          </div>
+          <div id="overview-recurring-list" class="recurring-grid"></div>
+        </article>
+      </section>
+
+      <!-- Expenses & CSV Panel -->
+      <section id="panel-expenses" class="panel hidden">
+        <div class="grid-2">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>One-Click Bank / UPI CSV Import</h2>
+                <p class="muted">Automatically extracts UPI merchants, categorizes rows, skips credits, and deduplicates.</p>
+              </div>
+            </div>
+            <div class="csv-controls">
+              <button id="one-click-csv-btn" class="btn btn-primary" type="button">One-Click Import Sample UPI Statement</button>
+              <label class="btn btn-secondary file-label">
+                Upload .CSV File
+                <input id="csv-file-input" type="file" accept=".csv,text/csv" hidden />
+              </label>
+            </div>
+            <div class="field" style="margin-top: 12px;">
+              <label for="csv-textarea">Or paste CSV rows (HDFC, ICICI, SBI, Axis, Kotak)</label>
+              <textarea id="csv-textarea" rows="5" placeholder="Date,Narration,Ref No,Debit,Credit"></textarea>
+            </div>
+            <div class="row-end">
+              <button id="import-pasted-csv-btn" class="btn btn-secondary" type="button">Import Pasted CSV</button>
+            </div>
+            <div id="csv-import-result" class="notice hidden"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Log Manual Expense</h2>
+                <p class="muted">Leave category blank to auto-categorize by merchant.</p>
+              </div>
+            </div>
+            <form id="manual-expense-form" class="stack-form">
+              <div class="field-grid-2">
+                <div class="field">
+                  <label for="exp-merchant">Merchant</label>
+                  <input id="exp-merchant" type="text" required placeholder="Zepto, Swiggy, Uber..." />
+                </div>
+                <div class="field">
+                  <label for="exp-amount">Amount (₹)</label>
+                  <input id="exp-amount" type="number" min="0.01" step="0.01" required placeholder="450.00" />
+                </div>
+              </div>
+              <div class="field-grid-2">
+                <div class="field">
+                  <label for="exp-category">Category (optional)</label>
+                  <select id="exp-category">
+                    <option value="">Auto-detect</option>
+                    <option value="groceries">Groceries</option>
+                    <option value="dining">Food &amp; Dining</option>
+                    <option value="transport">Transport</option>
+                    <option value="utilities">Bills</option>
+                    <option value="transfers">Transfers</option>
+                    <option value="health">Health</option>
+                    <option value="shopping">Shopping</option>
+                    <option value="entertainment">Entertainment</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="exp-date">Date</label>
+                  <input id="exp-date" type="date" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="exp-desc">Description (optional)</label>
+                <input id="exp-desc" type="text" placeholder="Weekly produce &amp; dairy" />
+              </div>
+              <button type="submit" class="btn btn-primary">Add Expense</button>
+            </form>
+          </article>
+        </div>
+
+        <article class="card" style="margin-top: 20px;">
+          <div class="card-header">
+            <div>
+              <h2>Transactions Ledger</h2>
+              <p id="expenses-summary-line" class="muted">0 expenses</p>
+            </div>
+            <div class="filter-bar">
+              <input id="filter-search" type="search" placeholder="Search merchant, UPI or note..." style="min-width: 190px;" />
+              <input id="filter-month" type="month" title="Filter by month" />
+              <select id="filter-category">
+                <option value="">All Categories</option>
+                <option value="groceries">Groceries</option>
+                <option value="dining">Food &amp; Dining</option>
+                <option value="transport">Transport</option>
+                <option value="utilities">Bills</option>
+                <option value="transfers">Transfers</option>
+                <option value="health">Health</option>
+                <option value="shopping">Shopping</option>
+                <option value="entertainment">Entertainment</option>
+                <option value="other">Other</option>
+              </select>
+              <button id="clear-expense-filters-btn" class="btn btn-ghost btn-sm" type="button">Clear</button>
+              <button id="clean-dup-expenses-btn" class="btn btn-secondary btn-sm" type="button">Clean Duplicate Test Rows</button>
+              <button id="export-filtered-csv-btn" class="btn btn-ghost btn-sm" type="button">Export Filtered CSV</button>
+              <button id="refresh-expenses-btn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Merchant</th>
+                  <th>Category</th>
+                  <th>Source</th>
+                  <th class="num">Amount</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="expenses-tbody"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- Zepto Smart Cart Panel -->
+      <section id="panel-smart-cart" class="panel hidden">
+        <article id="zepto-account-tracker-card" class="card" style="margin-bottom: 18px;">
+          <div class="card-header">
+            <div>
+              <h2>Verified Zepto Account &amp; Order Tracker</h2>
+              <p class="muted">Live verification of your linked Zepto profile, past orders, and current order status.</p>
+            </div>
+            <div class="row-gap">
+              <span id="zepto-account-badge" class="badge badge-neutral">Checking Zepto link...</span>
+              <button id="refresh-zepto-account-btn" class="btn btn-ghost btn-sm" type="button">Refresh Account</button>
+            </div>
+          </div>
+          <div id="zepto-account-proof-body">
+            <p class="muted">Connect Zepto via Sync to display your live account details and recent orders.</p>
+          </div>
+          <div id="zepto-order-tracker-body" class="hidden" style="margin-top: 14px;"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2>Zepto Auto-Cart Review</h2>
+              <p class="muted">Populated from recurring household SKU cadences via Zepto MCP with local fallback.</p>
+            </div>
+            <div class="cart-actions-top">
+              <button id="cart-autobuild-btn" class="btn btn-secondary" type="button">Auto-Build Draft Cart</button>
+              <button id="cart-approve-btn" class="btn btn-ghost" type="button">Confirm &amp; Log Order</button>
+              <button id="cart-sync-zepto-btn" class="btn btn-primary" type="button">Sync to Zepto &amp; Pay</button>
+              <button id="open-zepto-cart-link" class="btn btn-secondary" type="button">Open Zepto Cart &amp; Pay</button>
+            </div>
+          </div>
+
+          <div id="zepto-auth-prompt" class="notice hidden">
+            <span id="zepto-auth-reason">Zepto login is required to push items to your Zepto cart. </span>
+            <a id="zepto-auth-link" href="#" target="_blank" rel="noopener">Log in to Zepto</a>
+          </div>
+
+          <div id="zepto-sync-result" class="hidden" role="alert"></div>
+
+          <div id="cart-confirm-banner" class="notice hidden" role="status" style="margin-bottom: 14px;"></div>
+
+          <div id="cart-budget-banner" class="alert-banner hidden"></div>
+
+          <div id="live-zepto-cart-card" class="mini-row hidden" style="margin-bottom: 16px; padding: 16px; background: var(--surface);">
+            <div class="card-header" style="margin-bottom: 12px;">
+              <div>
+                <h3 style="margin: 0;">Final Live Zepto Cart</h3>
+                <p class="muted" style="margin: 2px 0 0;">Live Zepto receipt confirmed after syncing.</p>
+              </div>
+              <span id="live-zepto-cart-summary" class="badge badge-success"></span>
+            </div>
+            <div id="live-zepto-cart-items"></div>
+            <div id="live-zepto-cart-totals" style="margin-top: 10px;"></div>
+            <div class="row-gap" style="margin-top: 12px; justify-content: flex-end;">
+              <button id="live-zepto-checkout-btn" class="btn btn-primary" type="button">Open Zepto Cart &amp; Pay</button>
+            </div>
+          </div>
+
+          <div class="cart-meta-strip">
+            <div class="meta-pill"><span>Status:</span> <strong id="cart-status-pill">—</strong></div>
+            <div class="meta-pill"><span>Catalog Source:</span> <strong id="cart-source-pill">—</strong></div>
+            <div class="meta-pill"><span>Cart Subtotal:</span> <strong id="cart-subtotal-pill">₹0.00</strong></div>
+            <div class="meta-pill"><span>Projected Week Spend:</span> <strong id="cart-projected-pill">₹0.00</strong></div>
+            <label class="toggle-inline">
+              <input id="cart-show-removed" type="checkbox" />
+              <span>Show removed items</span>
+            </label>
+          </div>
+
+          <form id="add-cart-item-form" class="add-item-bar">
+            <input id="add-item-name" type="text" required placeholder="Add item (e.g. Organic Paneer)" />
+            <input id="add-item-brand" type="text" placeholder="Brand (optional)" />
+            <input id="add-item-qty" type="number" min="1" step="1" value="1" title="Quantity" />
+            <input id="add-item-price" type="number" min="0" step="0.5" placeholder="Unit ₹ (auto from Zepto)" title="Optional custom Unit Price (leave blank for live Zepto price)" />
+            <input id="add-item-cadence" type="number" min="1" max="365" step="1" value="7" title="Cadence days" />
+            <button type="submit" class="btn btn-secondary">+ Add Item</button>
+          </form>
+
+          <div id="cart-items-list" class="cart-items-grid"></div>
+        </article>
+
+        <div class="grid-2" style="margin-top: 20px;">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h3>Learned SKU Cadence Profiles</h3>
+                <p class="muted">Automatically updated when you swap brands, change quantities, or remove items.</p>
+              </div>
+            </div>
+            <div id="cadence-profiles-list" class="mini-list"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h3>Recent Cart Modification Log</h3>
+                <p class="muted">Every removal, quantity adjustment, and brand swap is tracked.</p>
+              </div>
+            </div>
+            <div id="cart-mod-logs-list" class="mini-list"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- Money Guidance Chat Panel -->
+      <section id="panel-guidance" class="panel hidden">
+        <div class="grid-2 guidance-layout">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Financial Snapshot &amp; Concrete Savings</h2>
+                <p id="guidance-headline" class="muted">Grounded in your real income, spending, cap, Zepto cart, and edits.</p>
+              </div>
+              <div class="row-gap">
+                <span id="guidance-source-badge" class="badge badge-neutral">Fallback</span>
+                <button id="refresh-guidance-btn" class="btn btn-secondary btn-sm" type="button">Generate Guidance</button>
+              </div>
+            </div>
+            <div id="guidance-context-pills" class="cart-meta-strip" style="margin-bottom: 12px;">
+              <div class="meta-pill"><span>Income:</span> <strong id="guidance-income-pill">₹90,000</strong></div>
+              <div class="meta-pill"><span>Spent This Month:</span> <strong id="guidance-spent-pill">₹0</strong></div>
+              <div class="meta-pill"><span>Weekly Cap:</span> <strong id="guidance-cap-pill">₹3,000</strong></div>
+              <div class="meta-pill"><span>Zepto History:</span> <strong id="guidance-zepto-pill">0 orders</strong></div>
+            </div>
+            <div id="guidance-insight-cards" class="insight-cards-grid"></div>
+            <div id="guidance-report-panel" class="guidance-report-panel hidden">
+              <div class="row-between" style="margin-bottom: 8px; gap: 8px; flex-wrap: wrap;">
+                <div>
+                  <strong style="font-size: 0.98rem;">Latest Financial Guidance Report</strong>
+                  <div id="guidance-report-timestamp" class="muted" style="font-size: 0.78rem;"></div>
+                </div>
+                <span id="guidance-report-engine-badge" class="badge badge-neutral">Rule Engine</span>
+              </div>
+              <div id="guidance-report-headline" class="guidance-report-headline"></div>
+              <div id="guidance-report-body" class="guidance-report-body"></div>
+            </div>
+            <div id="guidance-total-savings" class="savings-banner">
+              <span>Estimated Potential Savings</span>
+              <strong>₹0.00 / mo</strong>
+            </div>
+            <div id="whatif-simulator" class="whatif-card">
+              <div class="row-between" style="margin-bottom: 10px;">
+                <strong style="font-size: 0.94rem;">What-If Savings Simulator</strong>
+                <span id="sim-baseline-note" class="muted" style="font-size: 0.78rem;"></span>
+              </div>
+              <div class="slider-row">
+                <div class="row-between">
+                  <label for="sim-zepto-cap-slider">Weekly Zepto Cap Adjustment</label>
+                  <strong id="sim-zepto-cap-val">-₹300 / wk</strong>
+                </div>
+                <input id="sim-zepto-cap-slider" type="range" min="-1500" max="500" step="100" value="-300" />
+              </div>
+              <div class="slider-row">
+                <div class="row-between">
+                  <label for="sim-dining-cut-slider">Dining &amp; Discretionary Cut</label>
+                  <strong id="sim-dining-cut-val">20%</strong>
+                </div>
+                <input id="sim-dining-cut-slider" type="range" min="0" max="60" step="5" value="20" />
+              </div>
+              <div class="sim-results-grid">
+                <div class="meta-pill"><span>Monthly:</span> <strong id="sim-monthly-out">₹0</strong></div>
+                <div class="meta-pill"><span>6 Months:</span> <strong id="sim-6m-out">₹0</strong></div>
+                <div class="meta-pill"><span>1 Year:</span> <strong id="sim-1y-out">₹0</strong></div>
+              </div>
+            </div>
+            <div id="guidance-suggestions-list" class="suggestion-list"></div>
+          </article>
+
+          <article class="card chat-card">
+            <div class="card-header">
+              <div>
+                <h2>Ask FinPulse</h2>
+                <p class="muted">Follow-up Q&amp;A grounded in SQLite expenses, ₹3,000 cap &amp; Zepto history via local Ollama.</p>
+              </div>
+            </div>
+
+            <div class="prompt-chips">
+              <button class="chip-btn" type="button" data-ask="How is my Weekly Grocery Pacing vs ₹3,000 cap?">Weekly grocery pacing</button>
+              <button class="chip-btn" type="button" data-ask="Which repeat Zepto SKUs can save me more?">Repeat SKU savings</button>
+              <button class="chip-btn" type="button" data-ask="Flag any Category Burn Alerts this month">Category burn alerts</button>
+              <button class="chip-btn" type="button" data-ask="What is my Projected Monthly Surplus after bills?">Projected monthly surplus</button>
+            </div>
+
+            <div id="chat-messages" class="chat-messages"></div>
+
+            <form id="chat-form" class="chat-form">
+              <input id="chat-input" type="text" required placeholder="Ask FinPulse about your budget, Zepto cart, or savings..." />
+              <button class="btn btn-primary" type="submit">Ask</button>
+            </form>
+          </article>
+        </div>
+      </section>
+
+      <!-- Profile & Budget Panel -->
+      <section id="panel-profile" class="panel hidden">
+        <div class="grid-2">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Profile Settings</h2>
+                <p class="muted">Persisted per user in SQLite / Postgres.</p>
+              </div>
+            </div>
+            <form id="profile-form" class="stack-form">
+              <div class="field-grid-2">
+                <div class="field">
+                  <label for="prof-name">Name</label>
+                  <input id="prof-name" type="text" />
+                </div>
+                <div class="field">
+                  <label for="prof-city">City</label>
+                  <input id="prof-city" type="text" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="prof-email">Email</label>
+                <input id="prof-email" type="email" required />
+              </div>
+              <div class="field-grid-2">
+                <div class="field">
+                  <label for="prof-income">Monthly Income Baseline (₹)</label>
+                  <input id="prof-income" type="number" min="0" step="100" placeholder="90000" required />
+                </div>
+                <div class="field">
+                  <label for="prof-cap">Weekly Grocery Cap (₹)</label>
+                  <input id="prof-cap" type="number" min="0" step="50" placeholder="3000" required />
+                </div>
+              </div>
+              <div class="field-grid-2">
+                <div class="field">
+                  <label for="prof-fixed-bills">Monthly Fixed Bills (₹)</label>
+                  <input id="prof-fixed-bills" type="number" min="0" step="100" placeholder="0" />
+                </div>
+                <div class="field">
+                  <label for="prof-savings-goal">Monthly Savings Goal (₹)</label>
+                  <input id="prof-savings-goal" type="number" min="0" step="100" placeholder="18000" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="prof-zepto-device-id">Zepto Browser Device ID</label>
+                <div class="row-gap">
+                  <input id="prof-zepto-device-id" type="text" placeholder="5316414682344553" style="flex:1;" />
+                  <button id="save-zepto-device-id-btn" type="button" class="btn btn-secondary">Save</button>
+                </div>
+              </div>
+              <button type="submit" class="btn btn-primary">Save Profile &amp; Baselines</button>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>Category Budget Caps</h2>
+                <p class="muted">Set monthly category limits and optional weekly grocery limit; saved directly to SQLite.</p>
+              </div>
+            </div>
+            <form id="budget-form" class="stack-form">
+              <div id="budget-alloc-rows" class="alloc-rows"></div>
+              <div class="row-between">
+                <button id="add-alloc-row-btn" class="btn btn-ghost btn-sm" type="button">+ Add Category</button>
+                <button type="submit" class="btn btn-primary">Save Category Caps</button>
+              </div>
+            </form>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    // Leave "" for same-origin localhost, or set to your Render backend URL (e.g. "https://finpulse-api.onrender.com") on Vercel.
+    window.API_BASE_URL = window.API_BASE_URL ?? "";
+  </script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
