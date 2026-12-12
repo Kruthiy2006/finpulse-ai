@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -7,11 +8,14 @@
   <title>FinPulse AI — Smart Grocery &amp; Household Finance</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+    rel="stylesheet" />
   <link rel="manifest" href="/static/manifest.json" />
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
+
 <body>
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
@@ -24,7 +28,8 @@
       </div>
       <h1>Your grocery cart and monthly budget, in one smart loop.</h1>
       <p class="hero-copy">
-        Import bank &amp; UPI statements in one click, auto-build recurring Zepto carts with weekly cap alerts, and ask a local AI advisor for concrete ₹ savings.
+        Import bank &amp; UPI statements in one click, auto-build recurring Zepto carts with weekly cap alerts, and ask
+        a local AI advisor for concrete ₹ savings.
       </p>
       <div class="hero-highlights">
         <div class="highlight-card">
@@ -55,7 +60,8 @@
         </div>
         <div class="field">
           <label for="login-password">Password</label>
-          <input id="login-password" type="password" required minlength="8" placeholder="At least 8 characters" autocomplete="current-password" />
+          <input id="login-password" type="password" required minlength="8" placeholder="At least 8 characters"
+            autocomplete="current-password" />
         </div>
         <button type="submit" class="btn btn-primary btn-full">Log In</button>
       </form>
@@ -77,7 +83,8 @@
         </div>
         <div class="field">
           <label for="signup-password">Password</label>
-          <input id="signup-password" type="password" required minlength="8" placeholder="Min 8 characters" autocomplete="new-password" />
+          <input id="signup-password" type="password" required minlength="8" placeholder="Min 8 characters"
+            autocomplete="new-password" />
         </div>
         <div class="field-grid-2">
           <div class="field">
@@ -164,7 +171,8 @@
             <div class="card-header">
               <div>
                 <h2>Safe to Spend Today</h2>
-                <p id="overview-safe-sub" class="muted">Daily discretionary allowance after fixed bills, savings target &amp; MTD spend.</p>
+                <p id="overview-safe-sub" class="muted">Daily discretionary allowance after fixed bills, savings target
+                  &amp; MTD spend.</p>
               </div>
               <span id="overview-safe-badge" class="badge badge-success">On Track</span>
             </div>
@@ -237,11 +245,13 @@
             <div class="card-header">
               <div>
                 <h2>Quick Actions &amp; Top Categories</h2>
-                <p class="muted">Import statements, build your weekly Zepto cart, or inspect top spending categories.</p>
+                <p class="muted">Import statements, build your weekly Zepto cart, or inspect top spending categories.
+                </p>
               </div>
             </div>
             <div class="quick-actions">
-              <button id="quick-sample-csv-btn" class="btn btn-primary" type="button">One-Click Sample Bank/UPI CSV Import</button>
+              <button id="quick-sample-csv-btn" class="btn btn-primary" type="button">One-Click Sample Bank/UPI CSV
+                Import</button>
               <button id="quick-autobuild-btn" class="btn btn-secondary" type="button">Auto-Build Zepto Cart</button>
               <button class="btn btn-ghost" type="button" data-jump-panel="guidance">Open Money Guidance</button>
             </div>
@@ -279,11 +289,13 @@
             <div class="card-header">
               <div>
                 <h2>One-Click Bank / UPI CSV Import</h2>
-                <p class="muted">Automatically extracts UPI merchants, categorizes rows, skips credits, and deduplicates.</p>
+                <p class="muted">Automatically extracts UPI merchants, categorizes rows, skips credits, and
+                  deduplicates.</p>
               </div>
             </div>
             <div class="csv-controls">
-              <button id="one-click-csv-btn" class="btn btn-primary" type="button">One-Click Import Sample UPI Statement</button>
+              <button id="one-click-csv-btn" class="btn btn-primary" type="button">One-Click Import Sample UPI
+                Statement</button>
               <label class="btn btn-secondary file-label">
                 Upload .CSV File
                 <input id="csv-file-input" type="file" accept=".csv,text/csv" hidden />
@@ -354,7 +366,8 @@
               <p id="expenses-summary-line" class="muted">0 expenses</p>
             </div>
             <div class="filter-bar">
-              <input id="filter-search" type="search" placeholder="Search merchant, UPI or note..." style="min-width: 190px;" />
+              <input id="filter-search" type="search" placeholder="Search merchant, UPI or note..."
+                style="min-width: 190px;" />
               <input id="filter-month" type="month" title="Filter by month" />
               <select id="filter-category">
                 <option value="">All Categories</option>
@@ -369,8 +382,10 @@
                 <option value="other">Other</option>
               </select>
               <button id="clear-expense-filters-btn" class="btn btn-ghost btn-sm" type="button">Clear</button>
-              <button id="clean-dup-expenses-btn" class="btn btn-secondary btn-sm" type="button">Clean Duplicate Test Rows</button>
-              <button id="export-filtered-csv-btn" class="btn btn-ghost btn-sm" type="button">Export Filtered CSV</button>
+              <button id="clean-dup-expenses-btn" class="btn btn-secondary btn-sm" type="button">Clean Duplicate Test
+                Rows</button>
+              <button id="export-filtered-csv-btn" class="btn btn-ghost btn-sm" type="button">Export Filtered
+                CSV</button>
               <button id="refresh-expenses-btn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
             </div>
           </div>
@@ -398,7 +413,8 @@
           <div class="card-header">
             <div>
               <h2>Verified Zepto Account &amp; Order Tracker</h2>
-              <p class="muted">Live verification of your linked Zepto profile, past orders, and current order status.</p>
+              <p class="muted">Live verification of your linked Zepto profile, past orders, and current order status.
+              </p>
             </div>
             <div class="row-gap">
               <span id="zepto-account-badge" class="badge badge-neutral">Checking Zepto link...</span>
@@ -421,7 +437,8 @@
               <button id="cart-autobuild-btn" class="btn btn-secondary" type="button">Auto-Build Draft Cart</button>
               <button id="cart-approve-btn" class="btn btn-ghost" type="button">Confirm &amp; Log Order</button>
               <button id="cart-sync-zepto-btn" class="btn btn-primary" type="button">Sync to Zepto &amp; Pay</button>
-              <button id="open-zepto-cart-link" class="btn btn-secondary" type="button">Open Zepto Cart &amp; Pay</button>
+              <button id="open-zepto-cart-link" class="btn btn-secondary" type="button">Open Zepto Cart &amp;
+                Pay</button>
             </div>
           </div>
 
@@ -436,7 +453,8 @@
 
           <div id="cart-budget-banner" class="alert-banner hidden"></div>
 
-          <div id="live-zepto-cart-card" class="mini-row hidden" style="margin-bottom: 16px; padding: 16px; background: var(--surface);">
+          <div id="live-zepto-cart-card" class="mini-row hidden"
+            style="margin-bottom: 16px; padding: 16px; background: var(--surface);">
             <div class="card-header" style="margin-bottom: 12px;">
               <div>
                 <h3 style="margin: 0;">Final Live Zepto Cart</h3>
@@ -447,7 +465,8 @@
             <div id="live-zepto-cart-items"></div>
             <div id="live-zepto-cart-totals" style="margin-top: 10px;"></div>
             <div class="row-gap" style="margin-top: 12px; justify-content: flex-end;">
-              <button id="live-zepto-checkout-btn" class="btn btn-primary" type="button">Open Zepto Cart &amp; Pay</button>
+              <button id="live-zepto-checkout-btn" class="btn btn-primary" type="button">Open Zepto Cart &amp;
+                Pay</button>
             </div>
           </div>
 
@@ -455,7 +474,8 @@
             <div class="meta-pill"><span>Status:</span> <strong id="cart-status-pill">—</strong></div>
             <div class="meta-pill"><span>Catalog Source:</span> <strong id="cart-source-pill">—</strong></div>
             <div class="meta-pill"><span>Cart Subtotal:</span> <strong id="cart-subtotal-pill">₹0.00</strong></div>
-            <div class="meta-pill"><span>Projected Week Spend:</span> <strong id="cart-projected-pill">₹0.00</strong></div>
+            <div class="meta-pill"><span>Projected Week Spend:</span> <strong id="cart-projected-pill">₹0.00</strong>
+            </div>
             <label class="toggle-inline">
               <input id="cart-show-removed" type="checkbox" />
               <span>Show removed items</span>
@@ -466,7 +486,8 @@
             <input id="add-item-name" type="text" required placeholder="Add item (e.g. Organic Paneer)" />
             <input id="add-item-brand" type="text" placeholder="Brand (optional)" />
             <input id="add-item-qty" type="number" min="1" step="1" value="1" title="Quantity" />
-            <input id="add-item-price" type="number" min="0" step="0.5" placeholder="Unit ₹ (auto from Zepto)" title="Optional custom Unit Price (leave blank for live Zepto price)" />
+            <input id="add-item-price" type="number" min="0" step="0.5" placeholder="Unit ₹ (auto from Zepto)"
+              title="Optional custom Unit Price (leave blank for live Zepto price)" />
             <input id="add-item-cadence" type="number" min="1" max="365" step="1" value="7" title="Cadence days" />
             <button type="submit" class="btn btn-secondary">+ Add Item</button>
           </form>
@@ -504,18 +525,21 @@
             <div class="card-header">
               <div>
                 <h2>Financial Snapshot &amp; Concrete Savings</h2>
-                <p id="guidance-headline" class="muted">Grounded in your real income, spending, cap, Zepto cart, and edits.</p>
+                <p id="guidance-headline" class="muted">Grounded in your real income, spending, cap, Zepto cart, and
+                  edits.</p>
               </div>
               <div class="row-gap">
                 <span id="guidance-source-badge" class="badge badge-neutral">Fallback</span>
-                <button id="refresh-guidance-btn" class="btn btn-secondary btn-sm" type="button">Generate Guidance</button>
+                <button id="refresh-guidance-btn" class="btn btn-secondary btn-sm" type="button">Generate
+                  Guidance</button>
               </div>
             </div>
             <div id="guidance-context-pills" class="cart-meta-strip" style="margin-bottom: 12px;">
               <div class="meta-pill"><span>Income:</span> <strong id="guidance-income-pill">₹90,000</strong></div>
               <div class="meta-pill"><span>Spent This Month:</span> <strong id="guidance-spent-pill">₹0</strong></div>
               <div class="meta-pill"><span>Weekly Cap:</span> <strong id="guidance-cap-pill">₹3,000</strong></div>
-              <div class="meta-pill"><span>Zepto History:</span> <strong id="guidance-zepto-pill">0 orders</strong></div>
+              <div class="meta-pill"><span>Zepto History:</span> <strong id="guidance-zepto-pill">0 orders</strong>
+              </div>
             </div>
             <div id="guidance-insight-cards" class="insight-cards-grid"></div>
             <div id="guidance-report-panel" class="guidance-report-panel hidden">
@@ -565,21 +589,27 @@
             <div class="card-header">
               <div>
                 <h2>Ask FinPulse</h2>
-                <p class="muted">Follow-up Q&amp;A grounded in SQLite expenses, ₹3,000 cap &amp; Zepto history via local Ollama.</p>
+                <p class="muted">Follow-up Q&amp;A grounded in SQLite expenses, ₹3,000 cap &amp; Zepto history via local
+                  Ollama.</p>
               </div>
             </div>
 
             <div class="prompt-chips">
-              <button class="chip-btn" type="button" data-ask="How is my Weekly Grocery Pacing vs ₹3,000 cap?">Weekly grocery pacing</button>
-              <button class="chip-btn" type="button" data-ask="Which repeat Zepto SKUs can save me more?">Repeat SKU savings</button>
-              <button class="chip-btn" type="button" data-ask="Flag any Category Burn Alerts this month">Category burn alerts</button>
-              <button class="chip-btn" type="button" data-ask="What is my Projected Monthly Surplus after bills?">Projected monthly surplus</button>
+              <button class="chip-btn" type="button" data-ask="How is my Weekly Grocery Pacing vs ₹3,000 cap?">Weekly
+                grocery pacing</button>
+              <button class="chip-btn" type="button" data-ask="Which repeat Zepto SKUs can save me more?">Repeat SKU
+                savings</button>
+              <button class="chip-btn" type="button" data-ask="Flag any Category Burn Alerts this month">Category burn
+                alerts</button>
+              <button class="chip-btn" type="button"
+                data-ask="What is my Projected Monthly Surplus after bills?">Projected monthly surplus</button>
             </div>
 
             <div id="chat-messages" class="chat-messages"></div>
 
             <form id="chat-form" class="chat-form">
-              <input id="chat-input" type="text" required placeholder="Ask FinPulse about your budget, Zepto cart, or savings..." />
+              <input id="chat-input" type="text" required
+                placeholder="Ask FinPulse about your budget, Zepto cart, or savings..." />
               <button class="btn btn-primary" type="submit">Ask</button>
             </form>
           </article>
@@ -646,7 +676,8 @@
             <div class="card-header">
               <div>
                 <h2>Category Budget Caps</h2>
-                <p class="muted">Set monthly category limits and optional weekly grocery limit; saved directly to SQLite.</p>
+                <p class="muted">Set monthly category limits and optional weekly grocery limit; saved directly to
+                  SQLite.</p>
               </div>
             </div>
             <form id="budget-form" class="stack-form">
@@ -664,8 +695,9 @@
 
   <script>
     // Leave "" for same-origin localhost, or set to your Render backend URL (e.g. "https://finpulse-api.onrender.com") on Vercel.
-    window.API_BASE_URL = window.API_BASE_URL ?? "";
+    window.API_BASE_URL = "https://finpulse-ai-iqos.onrender.com";
   </script>
   <script src="/static/app.js"></script>
 </body>
+
 </html>
