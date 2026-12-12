@@ -13,10 +13,7 @@ use axum::{
     routing::{get, patch, post, put},
     Router,
 };
-use tower_http::{
-    cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer},
-    trace::TraceLayer,
-};
+use tower_http::{cors::CorsLayer, trace::TraceLayer};
 
 use crate::{
     db::DbPool,
@@ -175,13 +172,7 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::get_money_guidance).post(handlers::money_guidance),
         )
         .route("/api/money-guidance/chat", post(handlers::money_guidance_chat))
-        .layer(
-            CorsLayer::permissive()
-                .allow_origin(AllowOrigin::mirror_request())
-                .allow_methods(AllowMethods::mirror_request())
-                .allow_headers(AllowHeaders::mirror_request())
-                .allow_credentials(true),
-        )
+        .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
