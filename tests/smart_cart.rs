@@ -1624,10 +1624,7 @@ async fn zepto_sync_uses_demo_fallback_when_oauth_client_rejected_invalid_client
         .as_str()
         .unwrap()
         .contains("invalid_client"));
-    assert!(sync_body["checkout_url"]
-        .as_str()
-        .unwrap()
-        .starts_with("https://www.zepto.com/search?query="));
+    assert_eq!(sync_body["checkout_url"], "https://www.zeptonow.com");
     assert_eq!(sync_body["handoff_links"].as_array().unwrap().len(), 1);
     assert_eq!(sync_body["transaction"]["source"], "zepto_sync");
 
@@ -1635,7 +1632,7 @@ async fn zepto_sync_uses_demo_fallback_when_oauth_client_rejected_invalid_client
     let fetched = json_body(send_req(&app, "GET", "/api/smart-cart", None, Some(&cookie)).await).await;
     assert_eq!(fetched["status"], "synced");
 
-    // Checkout link endpoint also returns demo search handoff URL cleanly instead of 401
+    // Checkout link endpoint also returns https://www.zeptonow.com directly instead of 401
     let checkout_resp = send_req(
         &app,
         "POST",
@@ -1647,8 +1644,91 @@ async fn zepto_sync_uses_demo_fallback_when_oauth_client_rejected_invalid_client
     assert_eq!(checkout_resp.status(), StatusCode::OK);
     let checkout_body = json_body(checkout_resp).await;
     assert_eq!(checkout_body["sync_mode"], "demo_fallback");
-    assert!(checkout_body["web_payment_url"]
-        .as_str()
-        .unwrap()
-        .starts_with("https://www.zepto.com/search?query="));
+    assert_eq!(checkout_body["web_payment_url"], "https://www.zeptonow.com");
+}
+
+#[tokio::test]
+async fn zepto_sandbox_connect_never_redirects_to_auth_zepto_without_client_id() {
+    let db = DbPool::connect(Some("sqlite::memory:"))
+        .await
+        .expect("connect sqlite memory");
+    db.migrate().await.expect("run migrations");
+    let mut app_state = AppState::with_zepto_mcp_url(
+        db,
+        false,
+        "https://mcp.zepto.co.in/mcp".to_string(),
+    );
+    app_state.mcp_transport = Arc::new(MockAxumMcpTransport(Router::new()));
+    let app = build_router(app_state);
+
+    let cookie = register_user(&app, "sandbox_bengaluru@example.com", 3000.0).await;
+
+    // 1. GET /api/zepto/auth-url must NOT emit auth.zepto.co.in when ZEPTO_CLIENT_ID is unset
+    let auth_url_resp = send_req(&app, "GET", "/api/zepto/auth-url", None, Some(&cookie)).await;
+    assert_eq!(auth_url_resp.status(), StatusCode::OK);
+    let auth_url_body = json_body(auth_url_resp).await;
+    assert_eq!(auth_url_body["oauth_ready"], false);
+    assert_eq!(auth_url_body["sandbox_mode"], true);
+    assert!(!auth_url_body["auth_url"].as_str().unwrap().contains("auth.zepto.co.in"));
+
+    // 2. POST /api/zepto/connect immediately connects local sandbox session in SQLite
+    let connect_resp = send_req(
+        &app,
+        "POST",
+        "/api/zepto/connect",
+        Some(json!({})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(connect_resp.status(), StatusCode::OK);
+    let connect_body = json_body(connect_resp).await;
+    assert_eq!(connect_body["connected"], true);
+    assert_eq!(connect_body["sandbox_mode"], true);
+    assert_eq!(connect_body["city"], "Bengaluru");
+
+    // 3. GET /api/smart-cart/zepto-account-proof reads the stored SQLite sandbox session
+    let proof_resp = send_req(
+        &app,
+        "GET",
+        "/api/smart-cart/zepto-account-proof",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(proof_resp.status(), StatusCode::OK);
+    let proof_body = json_body(proof_resp).await;
+    assert_eq!(proof_body["connected"], true);
+    assert_eq!(proof_body["sandbox_mode"], true);
+    assert_eq!(proof_body["city"], "Bengaluru");
+
+    // 4. Add cart item + POST /api/smart-cart/sync-to-zepto validates weekly cap and returns zeptonow.com
+    let _ = send_req(
+        &app,
+        "POST",
+        "/api/smart-cart/items",
+        Some(json!({
+            "item_name": "Nandini Milk",
+            "brand": "Nandini",
+            "quantity": 2,
+            "unit_price": 50.0
+        })),
+        Some(&cookie),
+    )
+    .await;
+
+    let sync_resp = send_req(
+        &app,
+        "POST",
+        "/api/smart-cart/sync-to-zepto",
+        Some(json!({})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(sync_resp.status(), StatusCode::OK);
+    let sync_body = json_body(sync_resp).await;
+    assert_eq!(sync_body["synced"], true);
+    assert_eq!(sync_body["cart"]["status"], "synced");
+    assert_eq!(sync_body["cart"]["subtotal"], 100.0);
+    assert_eq!(sync_body["cart"]["budget_warning"], false);
+    assert_eq!(sync_body["checkout_url"], "https://www.zeptonow.com");
 }

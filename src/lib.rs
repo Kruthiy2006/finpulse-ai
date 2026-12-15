@@ -167,6 +167,7 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::get_zepto_order_status),
         )
         .route("/api/zepto/auth-url", get(handlers::zepto_auth_url))
+        .route("/api/zepto/connect", post(handlers::zepto_connect_sandbox))
         .route("/api/zepto/callback", get(handlers::zepto_oauth_callback))
         .route("/callback", get(handlers::zepto_oauth_callback))
         .route("/api/guidance/ask", post(handlers::guidance_ask))

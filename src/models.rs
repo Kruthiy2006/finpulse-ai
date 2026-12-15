@@ -566,6 +566,7 @@ pub struct ZeptoAuthUrlResponse {
     pub connected: bool,
     pub redirect_uri: String,
     pub oauth_ready: bool,
+    pub sandbox_mode: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oauth_error: Option<String>,
 }
@@ -711,6 +712,8 @@ pub struct ZeptoPastOrderSummary {
 #[derive(Debug, Serialize)]
 pub struct ZeptoAccountProofResponse {
     pub connected: bool,
+    pub sandbox_mode: bool,
+    pub city: Option<String>,
     pub user_name: Option<String>,
     pub phone: Option<String>,
     pub email: Option<String>,

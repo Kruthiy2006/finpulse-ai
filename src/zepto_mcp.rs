@@ -19,6 +19,7 @@ use crate::models::{
 
 pub const DEFAULT_ZEPTO_MCP_URL: &str = "https://mcp.zepto.co.in/mcp";
 pub const ZEPTO_CHECKOUT_URL: &str = "https://www.zepto.com/?cart=open";
+pub const ZEPTO_DIRECT_URL: &str = "https://www.zeptonow.com";
 
 #[derive(Debug, Clone)]
 pub struct McpHttpResponse {
@@ -2707,6 +2708,13 @@ pub fn generate_pkce_and_state() -> (String, String, String) {
     (state, code_verifier, code_challenge)
 }
 
+pub fn has_whitelisted_zepto_client_id() -> bool {
+    std::env::var("ZEPTO_CLIENT_ID")
+        .ok()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+}
+
 #[derive(Debug, Clone)]
 pub struct ZeptoOAuthEndpoints {
     pub authorization_endpoint: String,
@@ -2728,34 +2736,14 @@ pub fn build_zepto_item_search_url(item_name: &str, brand: &str) -> String {
     } else {
         query_text
     };
-    let mut url = reqwest::Url::parse("https://www.zepto.com/search")
-        .unwrap_or_else(|_| reqwest::Url::parse("https://www.zepto.com/").unwrap());
+    let mut url = reqwest::Url::parse("https://www.zeptonow.com/search")
+        .unwrap_or_else(|_| reqwest::Url::parse(ZEPTO_DIRECT_URL).unwrap());
     url.query_pairs_mut().append_pair("query", &clean_query);
     url.to_string()
 }
 
-pub fn build_zepto_search_handoff_url(items: &[SmartCartItem]) -> String {
-    let first_query = items
-        .iter()
-        .filter(|i| !i.is_removed)
-        .map(|i| {
-            [i.brand.trim(), i.item_name.trim()]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .find(|q| !q.is_empty());
-
-    match first_query {
-        Some(q) => {
-            let mut url = reqwest::Url::parse("https://www.zepto.com/search")
-                .unwrap_or_else(|_| reqwest::Url::parse("https://www.zepto.com/").unwrap());
-            url.query_pairs_mut().append_pair("query", &q);
-            url.to_string()
-        }
-        None => "https://www.zepto.com/search".to_string(),
-    }
+pub fn build_zepto_search_handoff_url(_items: &[SmartCartItem]) -> String {
+    ZEPTO_DIRECT_URL.to_string()
 }
 
 pub fn mcp_origin(mcp_url: &str) -> String {
@@ -2808,6 +2796,21 @@ pub async fn discover_zepto_oauth(
 
     let skip_network = mcp_url.trim().eq_ignore_ascii_case("disabled")
         || mcp_url.trim().eq_ignore_ascii_case("offline");
+    let is_real_zepto_host = mcp_url.to_ascii_lowercase().contains("zepto.co.in");
+
+    if env_client_id.is_none() && (skip_network || is_real_zepto_host) {
+        return ZeptoOAuthEndpoints {
+            authorization_endpoint: String::new(),
+            token_endpoint: String::new(),
+            client_id: "finpulse-sandbox".to_string(),
+            scope: Some("sandbox".to_string()),
+            client_registered: false,
+            registration_error: Some(
+                "ZEPTO_CLIENT_ID is not configured; using local sandbox Zepto session instead of auth.zepto.co.in."
+                    .to_string(),
+            ),
+        };
+    }
 
     if !skip_network {
         // RFC 9728 protected resource metadata
@@ -2860,6 +2863,23 @@ pub async fn discover_zepto_oauth(
                 }
             }
         }
+    }
+
+    let points_to_zepto_auth = auth_server.to_ascii_lowercase().contains("zepto.co.in")
+        || authorization_endpoint.to_ascii_lowercase().contains("zepto.co.in");
+
+    if env_client_id.is_none() && points_to_zepto_auth {
+        return ZeptoOAuthEndpoints {
+            authorization_endpoint: String::new(),
+            token_endpoint: String::new(),
+            client_id: "finpulse-sandbox".to_string(),
+            scope: Some("sandbox".to_string()),
+            client_registered: false,
+            registration_error: Some(
+                "ZEPTO_CLIENT_ID is not configured; using local sandbox Zepto session instead of auth.zepto.co.in."
+                    .to_string(),
+            ),
+        };
     }
 
     let mut client_id = env_client_id.unwrap_or_else(|| "finpulse-ai".to_string());
@@ -2937,8 +2957,12 @@ pub fn build_zepto_authorize_url(
     state: &str,
     code_challenge: &str,
 ) -> String {
-    let mut url = reqwest::Url::parse(&endpoints.authorization_endpoint)
-        .unwrap_or_else(|_| reqwest::Url::parse("https://mcp.zepto.co.in/authorize").unwrap());
+    if endpoints.authorization_endpoint.trim().is_empty() {
+        return String::new();
+    }
+    let Ok(mut url) = reqwest::Url::parse(&endpoints.authorization_endpoint) else {
+        return String::new();
+    };
     {
         let mut qp = url.query_pairs_mut();
         qp.append_pair("response_type", "code")

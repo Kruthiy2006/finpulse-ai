@@ -39,13 +39,13 @@ use crate::{
         UserPublic, UserRow, ZeptoAccountProofResponse, ZeptoAuthUrlResponse, ZeptoCallbackQuery,
         ZeptoCheckoutLinkRequest, ZeptoCheckoutLinkResponse, ZeptoHandoffLink,
         ZeptoOAuthStateRow, ZeptoOAuthTokenRow, ZeptoOrderStatusQuery, ZeptoOrderStatusResponse,
-        ZeptoPastOrderSummary, DEFAULT_ZEPTO_DEVICE_ID,
+        ZeptoPastOrderSummary, ZeptoSavedAddressSummary, DEFAULT_ZEPTO_DEVICE_ID,
     },
     zepto_mcp::{
         build_zepto_authorize_url, build_zepto_item_search_url, build_zepto_search_handoff_url,
         discover_zepto_oauth, exchange_zepto_oauth_code, generate_pkce_and_state,
-        HistoryCartCandidate, ZeptoMcpSession, ZeptoSyncError, DEFAULT_HOUSEHOLD_STAPLES,
-        ZEPTO_CHECKOUT_URL,
+        has_whitelisted_zepto_client_id, HistoryCartCandidate, ZeptoMcpSession, ZeptoSyncError,
+        DEFAULT_HOUSEHOLD_STAPLES, ZEPTO_CHECKOUT_URL, ZEPTO_DIRECT_URL,
     },
     AppState,
 };
@@ -1304,7 +1304,7 @@ async fn connect_authenticated_zepto_session<'a>(
         .get_zepto_oauth_token_for_user(user_id)
         .await
         .ok()??;
-    if token.access_token.trim().is_empty() {
+    if token.access_token.trim().is_empty() || is_sandbox_zepto_token(&token) {
         return None;
     }
     if let Some(exp) = token.expires_at {
@@ -3097,6 +3097,10 @@ pub async fn confirm_smart_cart(
         .unwrap_or("Zepto")
         .to_string();
 
+    if state.db.get_zepto_oauth_token_for_user(user_id).await?.is_none() {
+        let _ = upsert_sandbox_zepto_token(&state, user_id, now).await?;
+    }
+
     let (cart_view, tx_row) = persist_smart_cart_order(
         &state,
         user_id,
@@ -3144,6 +3148,116 @@ fn resolve_zepto_redirect_uri(headers: &HeaderMap) -> String {
     format!("{proto}://{host}/api/zepto/callback")
 }
 
+fn is_sandbox_zepto_token(token: &ZeptoOAuthTokenRow) -> bool {
+    token.access_token.trim().starts_with("zepto-sandbox-")
+        || token.scope.as_deref() == Some("sandbox")
+}
+
+async fn upsert_sandbox_zepto_token(
+    state: &AppState,
+    user_id: &str,
+    now: chrono::DateTime<Utc>,
+) -> Result<ZeptoOAuthTokenRow, AppError> {
+    let row = ZeptoOAuthTokenRow {
+        user_id: user_id.to_string(),
+        access_token: format!("zepto-sandbox-{}", Uuid::new_v4()),
+        refresh_token: Some(format!("zepto-sandbox-refresh-{}", Uuid::new_v4())),
+        token_type: "Bearer".to_string(),
+        scope: Some("sandbox".to_string()),
+        expires_at: Some(now + ChronoDuration::days(30)),
+        updated_at: now,
+    };
+    state.db.upsert_zepto_oauth_token(&row).await?;
+    Ok(row)
+}
+
+async fn resolve_user_zepto_city(state: &AppState, user_id: &str) -> String {
+    state
+        .db
+        .get_profile_for_user(user_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|p| p.city.trim().to_string())
+        .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("india"))
+        .unwrap_or_else(|| "Bengaluru".to_string())
+}
+
+async fn build_sandbox_account_proof(
+    state: &AppState,
+    user: &UserPublic,
+) -> Result<ZeptoAccountProofResponse, AppError> {
+    let profile_opt = state.db.get_profile_for_user(&user.id).await.ok().flatten();
+    let city = profile_opt
+        .as_ref()
+        .map(|p| p.city.trim().to_string())
+        .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("india"))
+        .unwrap_or_else(|| "Bengaluru".to_string());
+    let user_name = profile_opt
+        .as_ref()
+        .map(|p| p.name.trim().to_string())
+        .filter(|n| !n.is_empty());
+    let tx_rows = state
+        .db
+        .list_expenses_for_user(&user.id, None, None, None, None, 20, 0)
+        .await?;
+
+    let mut recent_orders: Vec<ZeptoPastOrderSummary> = tx_rows
+        .into_iter()
+        .filter(|t| {
+            matches!(t.source.as_str(), "zepto_sync" | "smart_cart")
+                || t.merchant.to_ascii_lowercase().contains("zepto")
+        })
+        .take(3)
+        .map(|t| ZeptoPastOrderSummary {
+            order_id: t.external_ref.unwrap_or_else(|| t.id.clone()),
+            status: Some("Synced".to_string()),
+            ordered_at: Some(t.occurred_at.format("%Y-%m-%d %H:%M UTC").to_string()),
+            total_amount: Some(t.amount),
+            item_count: None,
+            summary: Some(t.description),
+        })
+        .collect();
+
+    if recent_orders.is_empty() {
+        if let Some(order) = state
+            .db
+            .get_smart_cart_for_user(&user.id, None)
+            .await?
+            .filter(|o| matches!(o.status.as_str(), "synced" | "approved"))
+        {
+            recent_orders.push(ZeptoPastOrderSummary {
+                order_id: order.id.clone(),
+                status: Some("Synced".to_string()),
+                ordered_at: Some(order.updated_at.format("%Y-%m-%d %H:%M UTC").to_string()),
+                total_amount: Some(order.subtotal),
+                item_count: None,
+                summary: Some(format!("Zepto Cart ({})", order.status)),
+            });
+        }
+    }
+
+    Ok(ZeptoAccountProofResponse {
+        connected: true,
+        sandbox_mode: true,
+        city: Some(city.clone()),
+        user_name,
+        phone: None,
+        email: Some(user.email.clone()),
+        saved_addresses: vec![ZeptoSavedAddressSummary {
+            address_id: Some("sandbox-home-1".to_string()),
+            label: Some("Default Location".to_string()),
+            formatted_address: format!("{city}, India (Local Sandbox Session)"),
+        }],
+        recent_orders,
+        available_tools: Vec::new(),
+        mcp_error: None,
+        raw_user_details: None,
+        raw_addresses: None,
+        raw_order_history: None,
+    })
+}
+
 async fn create_zepto_auth_url_for_user(
     state: &AppState,
     user_id: &str,
@@ -3156,20 +3270,25 @@ async fn create_zepto_auth_url_for_user(
 
     let (oauth_state, code_verifier, code_challenge) = generate_pkce_and_state();
     let now = Utc::now();
-    let state_row = ZeptoOAuthStateRow {
-        state: oauth_state.clone(),
-        user_id: user_id.to_string(),
-        code_verifier,
-        redirect_uri: redirect_uri.clone(),
-        token_endpoint: endpoints.token_endpoint.clone(),
-        client_id: endpoints.client_id.clone(),
-        expires_at: now + ChronoDuration::minutes(15),
-        created_at: now,
-    };
-    state.db.save_zepto_oauth_state(&state_row).await?;
+    if endpoints.client_registered {
+        let state_row = ZeptoOAuthStateRow {
+            state: oauth_state.clone(),
+            user_id: user_id.to_string(),
+            code_verifier,
+            redirect_uri: redirect_uri.clone(),
+            token_endpoint: endpoints.token_endpoint.clone(),
+            client_id: endpoints.client_id.clone(),
+            expires_at: now + ChronoDuration::minutes(15),
+            created_at: now,
+        };
+        state.db.save_zepto_oauth_state(&state_row).await?;
+    }
 
-    let auth_url =
-        build_zepto_authorize_url(&endpoints, &redirect_uri, &oauth_state, &code_challenge);
+    let auth_url = if endpoints.client_registered {
+        build_zepto_authorize_url(&endpoints, &redirect_uri, &oauth_state, &code_challenge)
+    } else {
+        String::new()
+    };
 
     let connected = state
         .db
@@ -3187,6 +3306,7 @@ async fn create_zepto_auth_url_for_user(
         connected,
         redirect_uri,
         oauth_ready,
+        sandbox_mode: !oauth_ready,
         oauth_error,
     })
 }
@@ -3198,6 +3318,31 @@ pub async fn zepto_auth_url(
 ) -> Result<Json<ZeptoAuthUrlResponse>, AppError> {
     let resp = create_zepto_auth_url_for_user(&state, &auth_user.user.id, &headers).await?;
     Ok(Json(resp))
+}
+
+pub async fn zepto_connect_sandbox(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    if has_whitelisted_zepto_client_id() {
+        let auth_resp = create_zepto_auth_url_for_user(&state, &auth_user.user.id, &headers).await?;
+        if auth_resp.oauth_ready && !auth_resp.auth_url.is_empty() {
+            return Ok(Json(serde_json::json!({
+                "connected": auth_resp.connected,
+                "sandbox_mode": false,
+                "auth_required": true,
+                "auth_url": auth_resp.auth_url,
+                "state": auth_resp.state
+            }))
+            .into_response());
+        }
+    }
+
+    let now = Utc::now();
+    upsert_sandbox_zepto_token(&state, &auth_user.user.id, now).await?;
+    let proof = build_sandbox_account_proof(&state, &auth_user.user).await?;
+    Ok(Json(proof).into_response())
 }
 
 pub async fn zepto_oauth_callback(
@@ -3363,6 +3508,10 @@ async fn execute_demo_fallback_zepto_sync(
     fallback_reason: String,
     now: chrono::DateTime<Utc>,
 ) -> Result<Response, AppError> {
+    if state.db.get_zepto_oauth_token_for_user(user_id).await?.is_none() {
+        let _ = upsert_sandbox_zepto_token(&state, user_id, now).await?;
+    }
+
     let (cart_view, tx_row) = persist_smart_cart_order(
         state,
         user_id,
@@ -3480,50 +3629,65 @@ pub async fn sync_smart_cart_to_zepto(
         None => None,
     };
 
-    let Some(token) = token_opt else {
-        if allow_fallback {
+    let token = match token_opt {
+        Some(t) if is_sandbox_zepto_token(&t) => {
             return execute_demo_fallback_zepto_sync(
                 &state,
                 user_id,
                 order,
                 &active_items,
-                "Synced via Demo / Search Handoff mode (no Zepto OAuth token connected)."
+                "Synced in local/sandbox Zepto mode (no whitelisted ZEPTO_CLIENT_ID configured)."
                     .to_string(),
                 now,
             )
             .await;
         }
+        Some(t) => t,
+        None => {
+            if allow_fallback {
+                return execute_demo_fallback_zepto_sync(
+                    &state,
+                    user_id,
+                    order,
+                    &active_items,
+                    "Synced in local/sandbox Zepto mode (no Zepto OAuth token connected)."
+                        .to_string(),
+                    now,
+                )
+                .await;
+            }
 
-        let auth_resp = create_zepto_auth_url_for_user(&state, user_id, &headers).await?;
-        if !auth_resp.oauth_ready {
-            let reason = auth_resp.oauth_error.unwrap_or_else(|| {
-                "Zepto OAuth client is not whitelisted for this host; using Demo / Search Handoff sync."
-                    .to_string()
-            });
-            return execute_demo_fallback_zepto_sync(
-                &state,
-                user_id,
-                order,
-                &active_items,
-                reason,
-                now,
+            let auth_resp = create_zepto_auth_url_for_user(&state, user_id, &headers).await?;
+            if !auth_resp.oauth_ready {
+                let reason = auth_resp.oauth_error.unwrap_or_else(|| {
+                    "Synced in local/sandbox Zepto mode (no whitelisted ZEPTO_CLIENT_ID configured)."
+                        .to_string()
+                });
+                return execute_demo_fallback_zepto_sync(
+                    &state,
+                    user_id,
+                    order,
+                    &active_items,
+                    reason,
+                    now,
+                )
+                .await;
+            }
+
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({
+                    "error": "Zepto login required (no active Zepto OAuth session)",
+                    "auth_required": true,
+                    "auth_url": auth_resp.auth_url,
+                    "state": auth_resp.state,
+                    "oauth_ready": auth_resp.oauth_ready,
+                    "oauth_error": auth_resp.oauth_error,
+                    "fallback_available": true
+                })),
             )
-            .await;
+                .into_response());
         }
-
-        return Ok((
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({
-                "error": "Zepto login required (no active Zepto OAuth session)",
-                "auth_required": true,
-                "auth_url": auth_resp.auth_url,
-                "state": auth_resp.state,
-                "oauth_ready": auth_resp.oauth_ready,
-                "oauth_error": auth_resp.oauth_error,
-                "fallback_available": true
-            })),
-        )
-            .into_response());
     };
 
     let profile = state.db.get_profile_for_user(user_id).await?;
@@ -3743,47 +3907,71 @@ pub async fn create_zepto_checkout_link(
         _ => None,
     };
 
-    let Some(token) = token_opt else {
-        let auth_resp = create_zepto_auth_url_for_user(&state, user_id, &headers).await?;
-        let is_synced_fallback = active_order_opt
-            .as_ref()
-            .is_some_and(|o| o.status == "synced");
-        if !auth_resp.oauth_ready || is_synced_fallback {
-            let handoff_url = build_zepto_search_handoff_url(&active_items);
+    let token = match token_opt {
+        Some(t) if is_sandbox_zepto_token(&t) => {
             let subtotal: f64 = active_items.iter().map(|i| i.line_total).sum();
             let live_cart = (!active_items.is_empty())
                 .then(|| build_demo_live_zepto_cart(&active_items, subtotal));
             return Ok(Json(ZeptoCheckoutLinkResponse {
                 confirm_order,
-                payment_url: Some(handoff_url.clone()),
+                payment_url: Some(ZEPTO_DIRECT_URL.to_string()),
                 upi_intent_url: None,
-                web_payment_url: Some(handoff_url),
+                web_payment_url: Some(ZEPTO_DIRECT_URL.to_string()),
                 order_id: active_order_opt.map(|o| o.id),
                 payment_methods: Vec::new(),
-                selected_payment_method: Some("Zepto Search Handoff".to_string()),
+                selected_payment_method: Some("Direct Zepto Web Handoff".to_string()),
                 bound_address_id: None,
                 bound_store_id: None,
                 available_tools: Vec::new(),
-                mcp_error: auth_resp.oauth_error,
+                mcp_error: None,
                 sync_mode: Some("demo_fallback".to_string()),
                 live_zepto_cart: live_cart,
                 preview_summary: None,
             })
             .into_response());
         }
-        return Ok((
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({
-                "error": "Zepto login required before generating a payment link",
-                "auth_required": true,
-                "auth_url": auth_resp.auth_url,
-                "state": auth_resp.state,
-                "oauth_ready": auth_resp.oauth_ready,
-                "oauth_error": auth_resp.oauth_error,
-                "fallback_available": true
-            })),
-        )
-            .into_response());
+        Some(t) => t,
+        None => {
+            let auth_resp = create_zepto_auth_url_for_user(&state, user_id, &headers).await?;
+            let is_synced_fallback = active_order_opt
+                .as_ref()
+                .is_some_and(|o| o.status == "synced");
+            if !auth_resp.oauth_ready || is_synced_fallback {
+                let subtotal: f64 = active_items.iter().map(|i| i.line_total).sum();
+                let live_cart = (!active_items.is_empty())
+                    .then(|| build_demo_live_zepto_cart(&active_items, subtotal));
+                return Ok(Json(ZeptoCheckoutLinkResponse {
+                    confirm_order,
+                    payment_url: Some(ZEPTO_DIRECT_URL.to_string()),
+                    upi_intent_url: None,
+                    web_payment_url: Some(ZEPTO_DIRECT_URL.to_string()),
+                    order_id: active_order_opt.map(|o| o.id),
+                    payment_methods: Vec::new(),
+                    selected_payment_method: Some("Direct Zepto Web Handoff".to_string()),
+                    bound_address_id: None,
+                    bound_store_id: None,
+                    available_tools: Vec::new(),
+                    mcp_error: None,
+                    sync_mode: Some("demo_fallback".to_string()),
+                    live_zepto_cart: live_cart,
+                    preview_summary: None,
+                })
+                .into_response());
+            }
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({
+                    "error": "Zepto login required before generating a payment link",
+                    "auth_required": true,
+                    "auth_url": auth_resp.auth_url,
+                    "state": auth_resp.state,
+                    "oauth_ready": auth_resp.oauth_ready,
+                    "oauth_error": auth_resp.oauth_error,
+                    "fallback_available": true
+                })),
+            )
+                .into_response());
+        }
     };
 
     let profile = state.db.get_profile_for_user(user_id).await?;
@@ -3962,6 +4150,14 @@ pub async fn get_zepto_account_proof(
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let user_id = &auth_user.user.id;
+    let now = Utc::now();
+    if let Some(tok) = state.db.get_zepto_oauth_token_for_user(user_id).await? {
+        if tok.expires_at.map_or(true, |exp| exp > now) && is_sandbox_zepto_token(&tok) {
+            let proof = build_sandbox_account_proof(&state, &auth_user.user).await?;
+            return Ok(Json(proof).into_response());
+        }
+    }
+
     let (mcp_session, saved_device_id) =
         match connect_zepto_session_for_user(&state, user_id, &headers).await? {
             Ok(pair) => pair,
@@ -3989,6 +4185,8 @@ pub async fn get_zepto_account_proof(
         }) => {
             return Ok(Json(ZeptoAccountProofResponse {
                 connected: false,
+                sandbox_mode: false,
+                city: None,
                 user_name: None,
                 phone: None,
                 email: None,
@@ -4004,8 +4202,11 @@ pub async fn get_zepto_account_proof(
         }
     };
 
+    let city = Some(resolve_user_zepto_city(&state, user_id).await);
     Ok(Json(ZeptoAccountProofResponse {
         connected: report.connected,
+        sandbox_mode: false,
+        city,
         user_name: report.user_name,
         phone: report.phone,
         email: report.email,
@@ -4027,6 +4228,40 @@ pub async fn get_zepto_order_status(
     Query(query): Query<ZeptoOrderStatusQuery>,
 ) -> Result<Response, AppError> {
     let user_id = &auth_user.user.id;
+    let now = Utc::now();
+    if let Some(tok) = state.db.get_zepto_oauth_token_for_user(user_id).await? {
+        if tok.expires_at.map_or(true, |exp| exp > now) && is_sandbox_zepto_token(&tok) {
+            let order_opt = state
+                .db
+                .get_smart_cart_for_user(user_id, query.order_id.as_deref())
+                .await?
+                .filter(|o| matches!(o.status.as_str(), "synced" | "approved"));
+            let items = if let Some(ref o) = order_opt {
+                let cart_items = state.db.list_smart_cart_items(user_id, &o.id, false).await?;
+                build_demo_live_zepto_cart(&cart_items, o.subtotal).items
+            } else {
+                Vec::new()
+            };
+            return Ok(Json(ZeptoOrderStatusResponse {
+                order_id: order_opt.as_ref().map(|o| o.id.clone()).or(query.order_id),
+                payment_status: Some("Sandbox Synced".to_string()),
+                order_status: order_opt.as_ref().map(|o| o.status.clone()),
+                fulfillment_stage: "confirmed".to_string(),
+                eta: Some("Open Zepto to place order".to_string()),
+                rider_info: None,
+                total_paid: order_opt.as_ref().map(|o| o.subtotal),
+                items,
+                fees: Vec::new(),
+                tracking_url: ZEPTO_DIRECT_URL.to_string(),
+                tracking_note: "Local sandbox session active. Complete real checkout directly on zeptonow.com.".to_string(),
+                available_tools: Vec::new(),
+                mcp_error: None,
+                raw_payment_status: None,
+                raw_order_detail: None,
+            })
+            .into_response());
+        }
+    }
     let (mcp_session, saved_device_id) =
         match connect_zepto_session_for_user(&state, user_id, &headers).await? {
             Ok(pair) => pair,

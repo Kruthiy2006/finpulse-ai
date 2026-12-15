@@ -274,102 +274,163 @@ async function maybeLogDeliveredZeptoExpense(statusRes) {
   }
 }
 
+function renderZeptoAccountProofCard(res) {
+  const badgeEl = document.getElementById("zepto-account-badge");
+  const bodyEl = document.getElementById("zepto-account-proof-body");
+  const signInBtn = document.getElementById("zepto-signin-btn");
+  if (!badgeEl || !bodyEl) return;
+
+  if (!res.connected) {
+    badgeEl.className = "badge badge-neutral";
+    badgeEl.textContent = "Zepto MCP Unavailable";
+    if (signInBtn) {
+      signInBtn.disabled = false;
+      signInBtn.textContent = "Sign in to Zepto";
+      signInBtn.className = "btn btn-secondary btn-sm";
+    }
+    bodyEl.innerHTML = `<p class="muted">${escapeHtml(res.mcp_error || "Could not verify Zepto account right now.")}</p>`;
+    return;
+  }
+
+  const city = (res.city && String(res.city).trim()) || "Bengaluru";
+  const identityParts = [res.user_name, res.phone, res.email]
+    .filter((s) => typeof s === "string" && s.trim().length > 0)
+    .map((s) => s.trim());
+  const identityLabel = res.sandbox_mode
+    ? `Connected to Zepto (${city})`
+    : (identityParts.length > 0
+      ? `Connected Zepto Account: ${identityParts.join(" · ")}`
+      : `Connected to Zepto (${city})`);
+
+  badgeEl.className = "badge badge-success";
+  badgeEl.textContent = identityLabel;
+  if (signInBtn) {
+    signInBtn.textContent = `Connected (${city})`;
+    signInBtn.className = "btn btn-ghost btn-sm";
+  }
+
+  const addresses = Array.isArray(res.saved_addresses) ? res.saved_addresses : [];
+  const addressesHtml = addresses.length > 0
+    ? `
+      <div style="margin-bottom:10px;">
+        <div class="muted" style="font-size:0.8rem;margin-bottom:6px;font-weight:600;">Delivery Location &amp; Addresses</div>
+        <div class="zepto-addresses-strip">
+          ${addresses.map((a) => `
+            <div class="zepto-address-chip">
+              ${a.label ? `<strong>${escapeHtml(a.label)}:</strong> ` : ""}
+              <span>${escapeHtml(stripUuidClutter(cleanPreviewLine(a.formatted_address)))}</span>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    `
+    : "";
+
+  const orders = Array.isArray(res.recent_orders) ? res.recent_orders.slice(0, 3) : [];
+  const ordersHtml = orders.length === 0
+    ? `
+      <div class="row-gap">
+        <span class="badge badge-success">${res.sandbox_mode ? "Sandbox Session Ready" : "Verified · Ready for first order"}</span>
+        <span class="muted">No past Zepto orders yet. Click Sync to Zepto &amp; Pay to record your cart.</span>
+      </div>
+    `
+    : `
+      <div class="zepto-proof-grid">
+        ${orders.map((o) => `
+          <div class="zepto-past-order-card">
+            <div class="row-between">
+              <strong>Order #${escapeHtml(o.order_id)}</strong>
+              ${o.total_amount != null ? `<strong>${fmtInr(o.total_amount)}</strong>` : ""}
+            </div>
+            <div class="muted">
+              ${escapeHtml([o.ordered_at, o.status].filter(Boolean).join(" · ") || "Zepto Order")}
+            </div>
+            ${o.summary ? `<div class="muted">${escapeHtml(o.summary)}</div>` : ""}
+          </div>
+        `).join("")}
+      </div>
+    `;
+
+  bodyEl.innerHTML = `${addressesHtml}${ordersHtml}`;
+}
+
+async function signInToZepto() {
+  clearAllToasts();
+  const btn = document.getElementById("zepto-signin-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/zepto/connect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({})
+    });
+    if (res.auth_required && res.auth_url) {
+      window.open(res.auth_url, "zepto_oauth", "width=540,height=700");
+      return;
+    }
+    state.zeptoAccountProof = res;
+    document.getElementById("zepto-auth-prompt")?.classList.add("hidden");
+    renderZeptoAccountProofCard(res);
+    const city = (res.city && String(res.city).trim()) || "Bengaluru";
+    showToast(`Connected to Zepto (${city})`);
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function loadZeptoAccountProof({ interactive = false } = {}) {
   const badgeEl = document.getElementById("zepto-account-badge");
   const bodyEl = document.getElementById("zepto-account-proof-body");
+  const signInBtn = document.getElementById("zepto-signin-btn");
   if (!badgeEl || !bodyEl) return;
 
   try {
     const res = await api("/api/smart-cart/zepto-account-proof");
     state.zeptoAccountProof = res;
-
-    if (!res.connected) {
-      badgeEl.className = "badge badge-neutral";
-      badgeEl.textContent = "Zepto MCP Unavailable";
-      bodyEl.innerHTML = `<p class="muted">${escapeHtml(res.mcp_error || "Could not verify Zepto account right now.")}</p>`;
-      return;
-    }
-
-    const identityParts = [res.user_name, res.phone, res.email]
-      .filter((s) => typeof s === "string" && s.trim().length > 0)
-      .map((s) => s.trim());
-    const identityLabel = identityParts.length > 0
-      ? `Connected Zepto Account: ${identityParts.join(" · ")}`
-      : "Connected Zepto Account";
-
-    badgeEl.className = "badge badge-success";
-    badgeEl.textContent = identityLabel;
-
-    const addresses = Array.isArray(res.saved_addresses) ? res.saved_addresses : [];
-    const addressesHtml = addresses.length > 0
-      ? `
-        <div style="margin-bottom:10px;">
-          <div class="muted" style="font-size:0.8rem;margin-bottom:6px;font-weight:600;">Saved Delivery Addresses</div>
-          <div class="zepto-addresses-strip">
-            ${addresses.map((a) => `
-              <div class="zepto-address-chip">
-                ${a.label ? `<strong>${escapeHtml(a.label)}:</strong> ` : ""}
-                <span>${escapeHtml(stripUuidClutter(cleanPreviewLine(a.formatted_address)))}</span>
-              </div>
-            `).join("")}
-          </div>
-        </div>
-      `
-      : "";
+    renderZeptoAccountProofCard(res);
 
     const orders = Array.isArray(res.recent_orders) ? res.recent_orders.slice(0, 3) : [];
-    const ordersHtml = orders.length === 0
-      ? `
-        <div class="row-gap">
-          <span class="badge badge-success">Verified · Ready for first order</span>
-          <span class="muted">No past Zepto orders yet.</span>
-        </div>
-      `
-      : `
-        <div class="zepto-proof-grid">
-          ${orders.map((o) => `
-            <div class="zepto-past-order-card">
-              <div class="row-between">
-                <strong>Order #${escapeHtml(o.order_id)}</strong>
-                ${o.total_amount != null ? `<strong>${fmtInr(o.total_amount)}</strong>` : ""}
-              </div>
-              <div class="muted">
-                ${escapeHtml([o.ordered_at, o.status].filter(Boolean).join(" · ") || "Zepto Order")}
-              </div>
-              ${o.summary ? `<div class="muted">${escapeHtml(o.summary)}</div>` : ""}
-            </div>
-          `).join("")}
-        </div>
-      `;
-
-    bodyEl.innerHTML = `${addressesHtml}${ordersHtml}`;
-
     const activeOrder = orders.find((o) => {
       const st = String(o.status || "").toLowerCase();
-      return st && !st.includes("deliv") && !st.includes("cancel") && !st.includes("fail") && !st.includes("refund");
+      return st && !st.includes("deliv") && !st.includes("cancel") && !st.includes("fail") && !st.includes("refund") && !st.includes("sync");
     });
-    if (activeOrder && !state.zeptoOrderPollTimer) {
+    if (activeOrder && !state.zeptoOrderPollTimer && !res.sandbox_mode) {
       state.lastZeptoOrderId = activeOrder.order_id;
       refreshZeptoOrderStatus(activeOrder.order_id, { silent: true, startPolling: true });
     }
 
     if (interactive) {
-      showToast("Zepto account, saved addresses & order history verified");
+      const city = (res.city && String(res.city).trim()) || "Bengaluru";
+      showToast(res.sandbox_mode ? `Connected to Zepto (${city})` : "Zepto account, saved addresses & order history verified");
     }
   } catch (err) {
     if (err.status === 401 && err.data?.auth_required) {
+      if (signInBtn) {
+        signInBtn.disabled = false;
+        signInBtn.textContent = "Sign in to Zepto";
+        signInBtn.className = "btn btn-secondary btn-sm";
+      }
       if (err.data?.oauth_ready === false) {
         badgeEl.className = "badge badge-neutral";
-        badgeEl.textContent = "Demo / Handoff Ready";
-        bodyEl.innerHTML = `<p class="muted">Live Zepto OAuth is unavailable for unwhitelisted clients. Click <strong>Sync to Zepto &amp; Pay</strong> to validate your weekly cap, mark your order <strong>Synced</strong>, and open a direct Zepto search handoff.</p>`;
+        badgeEl.textContent = "Not Connected";
+        bodyEl.innerHTML = `
+          <div class="row-between" style="gap:10px;flex-wrap:wrap;">
+            <p class="muted" style="margin:0;">Click <strong>Sign in to Zepto</strong> to connect a local sandbox session (${escapeHtml(state.profile?.city || "Bengaluru")}), or click <strong>Sync to Zepto &amp; Pay</strong>.</p>
+            <button type="button" class="btn btn-secondary btn-sm zepto-inline-signin-btn">Sign in to Zepto</button>
+          </div>
+        `;
+        bodyEl.querySelector(".zepto-inline-signin-btn")?.addEventListener("click", signInToZepto);
         if (interactive) {
-          showToast("Demo / Search Handoff mode is active (Zepto OAuth client not whitelisted).");
+          await signInToZepto();
         }
         return;
       }
       badgeEl.className = "badge badge-neutral";
       badgeEl.textContent = "Zepto Login Needed";
-      bodyEl.innerHTML = `<p class="muted">Connect your Zepto account via <strong>Sync to Zepto &amp; Pay</strong> or <a href="${escapeHtml(err.data.auth_url || "#")}" target="_blank" rel="noopener">Log in to Zepto</a> to verify past orders.</p>`;
+      bodyEl.innerHTML = `<p class="muted">Click <button type="button" class="btn btn-secondary btn-sm zepto-inline-signin-btn">Sign in to Zepto</button> or <strong>Sync to Zepto &amp; Pay</strong> to link Zepto.</p>`;
+      bodyEl.querySelector(".zepto-inline-signin-btn")?.addEventListener("click", signInToZepto);
       if (interactive && err.data?.auth_url) {
         window.open(err.data.auth_url, "zepto_oauth", "width=540,height=700");
       }
@@ -1744,11 +1805,8 @@ function handleZeptoUnauthorized(err, promptEl, reasonEl, linkEl, resultEl) {
   window.open(err.data.auth_url, "zepto_oauth", "width=540,height=700");
 }
 
-function buildClientZeptoSearchUrl(cart) {
-  const items = Array.isArray(cart?.items) ? cart.items.filter((i) => !i.is_removed) : [];
-  if (items.length === 0) return "https://www.zepto.com/search";
-  const q = [items[0].brand, items[0].item_name].filter(Boolean).join(" ").trim();
-  return q ? `https://www.zepto.com/search?query=${encodeURIComponent(q)}` : "https://www.zepto.com/search";
+function buildClientZeptoSearchUrl() {
+  return "https://www.zeptonow.com";
 }
 
 async function syncToZeptoAndPay({ allowFallback = false } = {}) {
@@ -1831,22 +1889,22 @@ async function syncToZeptoAndPay({ allowFallback = false } = {}) {
             `<a class="btn btn-ghost btn-sm" href="${escapeHtml(hl.search_url)}" target="_blank" rel="noopener">Search ${escapeHtml(hl.item_name)} (×${hl.quantity}) ↗</a>`
           ).join("")}</div>`
         : "";
-      const primaryUrl = res.checkout_url || buildClientZeptoSearchUrl(res.cart);
+      const primaryUrl = res.checkout_url || "https://www.zeptonow.com";
 
       resultEl.className = "notice";
       resultEl.innerHTML = `
         <div class="row-between" style="gap:10px;flex-wrap:wrap;">
           <div>
-            <strong>Synced (${itemCount} item${itemCount === 1 ? "" : "s"}${totalPart}) · Demo / Zepto Search Handoff</strong>
+            <strong>Synced to Zepto (${itemCount} item${itemCount === 1 ? "" : "s"}${totalPart})</strong>
             <div style="margin-top:4px;">${capStatus}</div>
             ${res.fallback_reason ? `<div class="muted" style="margin-top:3px;font-size:0.82rem;">${escapeHtml(stripUuidClutter(res.fallback_reason))}</div>` : ""}
           </div>
-          <a class="btn btn-primary btn-sm" href="${escapeHtml(primaryUrl)}" target="_blank" rel="noopener">Open Zepto Search Handoff ↗</a>
+          <a class="btn btn-primary btn-sm" href="${escapeHtml(primaryUrl)}" target="_blank" rel="noopener">Open Zepto (zeptonow.com) ↗</a>
         </div>
         ${itemLinksHtml}
       `;
       resultEl.classList.remove("hidden");
-      showToast(`Cart marked Synced (${itemCount} items${totalPart}) with Zepto handoff ready`);
+      showToast(`Synced to Zepto (${itemCount} item${itemCount === 1 ? "" : "s"}${totalPart})`);
       await refreshAllData();
       if (fallbackLiveCart) {
         renderLiveZeptoCart(fallbackLiveCart);
@@ -2123,19 +2181,19 @@ async function generateZeptoCheckoutLink(confirmOrder = false) {
 
     if (res.sync_mode === "demo_fallback" && hasLink) {
       clearErrorToasts();
-      const handoffUrl = res.web_payment_url || res.payment_url;
+      const handoffUrl = res.web_payment_url || res.payment_url || "https://www.zeptonow.com";
       resultEl.className = "notice";
       resultEl.innerHTML = `
         <div class="row-between" style="gap:10px;flex-wrap:wrap;">
           <div>
-            <strong>Zepto Search Handoff Ready</strong>
+            <strong>Synced to Zepto — Ready to Open</strong>
             ${res.mcp_error ? `<div class="muted" style="margin-top:3px;font-size:0.82rem;">${escapeHtml(stripUuidClutter(res.mcp_error))}</div>` : ""}
           </div>
-          <a class="btn btn-primary btn-sm" href="${escapeHtml(handoffUrl)}" target="_blank" rel="noopener">Open Zepto Search &amp; Pay ↗</a>
+          <a class="btn btn-primary btn-sm" href="${escapeHtml(handoffUrl)}" target="_blank" rel="noopener">Open Zepto (zeptonow.com) ↗</a>
         </div>
       `;
       resultEl.classList.remove("hidden");
-      showToast("Opening Zepto search handoff...");
+      showToast("Opening Zepto (https://www.zeptonow.com)...");
       window.open(handoffUrl, "_blank", "noopener");
       return;
     }
@@ -2281,12 +2339,12 @@ async function generateZeptoCheckoutLink(confirmOrder = false) {
   } catch (err) {
     if (err.status === 401 && err.data?.auth_required) {
       if (err.data?.oauth_ready === false) {
-        const handoffUrl = state.lastZeptoHandoffUrl || buildClientZeptoSearchUrl(state.smartCart);
+        const handoffUrl = state.lastZeptoHandoffUrl || "https://www.zeptonow.com";
         resultEl.className = "notice";
         resultEl.innerHTML = `
           <div class="row-between" style="gap:10px;flex-wrap:wrap;">
-            <strong>Zepto Search Handoff Ready (Demo Sync)</strong>
-            <a class="btn btn-primary btn-sm" href="${escapeHtml(handoffUrl)}" target="_blank" rel="noopener">Open Zepto Search ↗</a>
+            <strong>Open Zepto directly</strong>
+            <a class="btn btn-primary btn-sm" href="${escapeHtml(handoffUrl)}" target="_blank" rel="noopener">Open Zepto (zeptonow.com) ↗</a>
           </div>
         `;
         resultEl.classList.remove("hidden");
@@ -2547,6 +2605,14 @@ function wireEvents() {
   });
 
   document.getElementById("cart-sync-zepto-btn").addEventListener("click", () => syncToZeptoAndPay());
+  document.getElementById("zepto-signin-btn")?.addEventListener("click", signInToZepto);
+  document.getElementById("zepto-auth-link")?.addEventListener("click", (e) => {
+    const href = e.currentTarget.getAttribute("href");
+    if (!href || href === "#") {
+      e.preventDefault();
+      signInToZepto();
+    }
+  });
   document
     .getElementById("zepto-demo-fallback-btn")
     ?.addEventListener("click", () => syncToZeptoAndPay({ allowFallback: true }));
