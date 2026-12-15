@@ -1363,18 +1363,19 @@ impl DbPool {
 
             let res = sqlx::query(
                 "UPDATE smart_cart_orders
-                 SET status = 'approved',
-                     subtotal = $1,
-                     weekly_grocery_cap = $2,
-                     spent_this_week = $3,
-                     projected_week_spend = $4,
-                     budget_warning = $5,
-                     warning_message = $6,
-                     transaction_id = $7,
-                     approved_at = $8,
-                     updated_at = $9
-                 WHERE id = $10 AND user_id = $11 AND status IN ('draft', 'approved')",
+                 SET status = $1,
+                     subtotal = $2,
+                     weekly_grocery_cap = $3,
+                     spent_this_week = $4,
+                     projected_week_spend = $5,
+                     budget_warning = $6,
+                     warning_message = $7,
+                     transaction_id = $8,
+                     approved_at = $9,
+                     updated_at = $10
+                 WHERE id = $11 AND user_id = $12 AND status IN ('draft', 'approved', 'synced')",
             )
+            .bind(&order.status)
             .bind(order.subtotal)
             .bind(order.weekly_grocery_cap)
             .bind(order.spent_this_week)

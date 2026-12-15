@@ -565,6 +565,9 @@ pub struct ZeptoAuthUrlResponse {
     pub state: String,
     pub connected: bool,
     pub redirect_uri: String,
+    pub oauth_ready: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oauth_error: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -578,6 +581,17 @@ pub struct ZeptoCallbackQuery {
 #[derive(Debug, Deserialize, Default)]
 pub struct SyncZeptoRequest {
     pub cart_id: Option<String>,
+    #[serde(default)]
+    pub allow_fallback: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ZeptoHandoffLink {
+    pub item_id: String,
+    pub item_name: String,
+    pub brand: String,
+    pub quantity: i64,
+    pub search_url: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -671,6 +685,8 @@ pub struct ZeptoCheckoutLinkResponse {
     pub bound_store_id: Option<String>,
     pub available_tools: Vec<String>,
     pub mcp_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync_mode: Option<String>,
     pub live_zepto_cart: Option<LiveZeptoCart>,
     pub preview_summary: Option<ZeptoOrderPreview>,
 }
@@ -740,9 +756,13 @@ pub struct SyncZeptoResponse {
     pub verified_cart_subtotal: Option<f64>,
     pub available_tools: Vec<String>,
     pub mcp_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
     pub synced_items: Vec<SyncedCartItemDetail>,
     pub failed_items: Vec<FailedCartItemDetail>,
     pub checkout_url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handoff_links: Vec<ZeptoHandoffLink>,
     pub live_zepto_cart: Option<LiveZeptoCart>,
     pub cart: SmartCartView,
     pub transaction: Option<Transaction>,

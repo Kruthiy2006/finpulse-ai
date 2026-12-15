@@ -1,4 +1,4 @@
-const CACHE_NAME = "finpulse-ai-shell-v1";
+const CACHE_NAME = "finpulse-ai-shell-v2";
 const SHELL_ASSETS = [
   "/",
   "/static/styles.css",
@@ -29,7 +29,12 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (event.request.method !== "GET" || url.pathname.startsWith("/api/") || url.pathname === "/callback") {
+  if (
+    event.request.method !== "GET" ||
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith("/api/") ||
+    url.pathname === "/callback"
+  ) {
     return;
   }
 

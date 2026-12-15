@@ -10,10 +10,14 @@ pub mod zepto_mcp;
 use std::sync::Arc;
 
 use axum::{
+    http::Method,
     routing::{get, patch, post, put},
     Router,
 };
-use tower_http::{cors::CorsLayer, trace::TraceLayer};
+use tower_http::{
+    cors::{AllowHeaders, AllowOrigin, CorsLayer},
+    trace::TraceLayer,
+};
 
 use crate::{
     db::DbPool,
@@ -172,7 +176,93 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::get_money_guidance).post(handlers::money_guidance),
         )
         .route("/api/money-guidance/chat", post(handlers::money_guidance_chat))
-        .layer(CorsLayer::permissive())
+        .layer(build_cors_layer())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+fn origin_matches_rule(origin: &str, rule: &str) -> bool {
+    let norm_origin = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+    let norm_rule = rule.trim().trim_end_matches('/').to_ascii_lowercase();
+    if norm_rule.is_empty() {
+        return false;
+    }
+    if norm_origin == norm_rule {
+        return true;
+    }
+    if let Some(domain_pattern) = norm_rule
+        .strip_prefix("https://*.")
+        .or_else(|| norm_rule.strip_prefix("http://*."))
+        .or_else(|| norm_rule.strip_prefix("*."))
+    {
+        if let Some(rest) = norm_origin
+            .strip_prefix("https://")
+            .or_else(|| norm_origin.strip_prefix("http://"))
+        {
+            let host = rest.split('/').next().unwrap_or("").split(':').next().unwrap_or("");
+            return host == domain_pattern || host.ends_with(&format!(".{domain_pattern}"));
+        }
+    }
+    false
+}
+
+fn is_allowed_cors_origin(origin: &str, extra_allowed: &[String]) -> bool {
+    if extra_allowed
+        .iter()
+        .any(|rule| origin_matches_rule(origin, rule))
+    {
+        return true;
+    }
+
+    let normalized = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+    let Some(rest) = normalized
+        .strip_prefix("https://")
+        .or_else(|| normalized.strip_prefix("http://"))
+    else {
+        return false;
+    };
+
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = if host_port.starts_with('[') {
+        host_port
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+
+    host == "localhost"
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host == "vercel.app"
+        || host.ends_with(".vercel.app")
+}
+
+fn build_cors_layer() -> CorsLayer {
+    let extra_allowed: Vec<String> = std::env::var("ALLOWED_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(move |origin, _req| {
+            origin
+                .to_str()
+                .map(|raw| is_allowed_cors_origin(raw, &extra_allowed))
+                .unwrap_or(false)
+        }))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers(AllowHeaders::mirror_request())
+        .allow_credentials(true)
 }

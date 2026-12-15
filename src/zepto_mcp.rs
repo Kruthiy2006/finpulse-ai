@@ -2713,6 +2713,49 @@ pub struct ZeptoOAuthEndpoints {
     pub token_endpoint: String,
     pub client_id: String,
     pub scope: Option<String>,
+    pub client_registered: bool,
+    pub registration_error: Option<String>,
+}
+
+pub fn build_zepto_item_search_url(item_name: &str, brand: &str) -> String {
+    let query_text = [brand.trim(), item_name.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let clean_query = if query_text.is_empty() {
+        "groceries".to_string()
+    } else {
+        query_text
+    };
+    let mut url = reqwest::Url::parse("https://www.zepto.com/search")
+        .unwrap_or_else(|_| reqwest::Url::parse("https://www.zepto.com/").unwrap());
+    url.query_pairs_mut().append_pair("query", &clean_query);
+    url.to_string()
+}
+
+pub fn build_zepto_search_handoff_url(items: &[SmartCartItem]) -> String {
+    let first_query = items
+        .iter()
+        .filter(|i| !i.is_removed)
+        .map(|i| {
+            [i.brand.trim(), i.item_name.trim()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .find(|q| !q.is_empty());
+
+    match first_query {
+        Some(q) => {
+            let mut url = reqwest::Url::parse("https://www.zepto.com/search")
+                .unwrap_or_else(|_| reqwest::Url::parse("https://www.zepto.com/").unwrap());
+            url.query_pairs_mut().append_pair("query", &q);
+            url.to_string()
+        }
+        None => "https://www.zepto.com/search".to_string(),
+    }
 }
 
 pub fn mcp_origin(mcp_url: &str) -> String {
@@ -2820,8 +2863,13 @@ pub async fn discover_zepto_oauth(
     }
 
     let mut client_id = env_client_id.unwrap_or_else(|| "finpulse-ai".to_string());
-    if client_id == "finpulse-ai" {
-        if let Some(reg_url) = registration_endpoint {
+    let mut client_registered = client_id != "finpulse-ai";
+    let mut registration_error: Option<String> = None;
+
+    if !client_registered {
+        if skip_network {
+            registration_error = Some("Zepto MCP is running in offline/disabled mode".to_string());
+        } else if let Some(reg_url) = registration_endpoint {
             let reg_payload = json!({
                 "client_name": "FinPulse AI",
                 "redirect_uris": [redirect_uri],
@@ -2829,17 +2877,47 @@ pub async fn discover_zepto_oauth(
                 "response_types": ["code"],
                 "token_endpoint_auth_method": "none"
             });
-            if let Ok(reg_resp) = transport.post_json(&reg_url, None, None, &reg_payload).await {
-                if (200..300).contains(&reg_resp.status) {
+            match transport.post_json(&reg_url, None, None, &reg_payload).await {
+                Ok(reg_resp) if (200..300).contains(&reg_resp.status) => {
                     if let Ok(v) = serde_json::from_str::<Value>(&reg_resp.body) {
                         if let Some(cid) = v.get("client_id").and_then(Value::as_str) {
                             if !cid.trim().is_empty() {
                                 client_id = cid.to_string();
+                                client_registered = true;
                             }
                         }
                     }
+                    if !client_registered {
+                        registration_error = Some(
+                            "Zepto OAuth dynamic client registration did not return a client_id"
+                                .to_string(),
+                        );
+                    }
+                }
+                Ok(reg_resp) => {
+                    let body_trim = reg_resp.body.trim();
+                    let snippet = if body_trim.len() > 180 {
+                        format!("{}...", &body_trim[..180])
+                    } else {
+                        body_trim.to_string()
+                    };
+                    registration_error = Some(format!(
+                        "Zepto OAuth client registration rejected (HTTP {}): {}",
+                        reg_resp.status,
+                        if snippet.is_empty() { "invalid_client" } else { &snippet }
+                    ));
+                }
+                Err(err) => {
+                    registration_error = Some(format!(
+                        "Zepto OAuth dynamic client registration failed: {err}"
+                    ));
                 }
             }
+        } else {
+            registration_error = Some(
+                "Zepto OAuth server does not allow dynamic client registration and no ZEPTO_CLIENT_ID is configured (unwhitelisted client would trigger invalid_client)"
+                    .to_string(),
+            );
         }
     }
 
@@ -2848,6 +2926,8 @@ pub async fn discover_zepto_oauth(
         token_endpoint,
         client_id,
         scope,
+        client_registered,
+        registration_error,
     }
 }
 

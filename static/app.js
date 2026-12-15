@@ -358,6 +358,15 @@ async function loadZeptoAccountProof({ interactive = false } = {}) {
     }
   } catch (err) {
     if (err.status === 401 && err.data?.auth_required) {
+      if (err.data?.oauth_ready === false) {
+        badgeEl.className = "badge badge-neutral";
+        badgeEl.textContent = "Demo / Handoff Ready";
+        bodyEl.innerHTML = `<p class="muted">Live Zepto OAuth is unavailable for unwhitelisted clients. Click <strong>Sync to Zepto &amp; Pay</strong> to validate your weekly cap, mark your order <strong>Synced</strong>, and open a direct Zepto search handoff.</p>`;
+        if (interactive) {
+          showToast("Demo / Search Handoff mode is active (Zepto OAuth client not whitelisted).");
+        }
+        return;
+      }
       badgeEl.className = "badge badge-neutral";
       badgeEl.textContent = "Zepto Login Needed";
       bodyEl.innerHTML = `<p class="muted">Connect your Zepto account via <strong>Sync to Zepto &amp; Pay</strong> or <a href="${escapeHtml(err.data.auth_url || "#")}" target="_blank" rel="noopener">Log in to Zepto</a> to verify past orders.</p>`;
@@ -912,12 +921,15 @@ function renderKpis() {
 
   if (state.smartCart) {
     const activeCount = state.smartCart.items.filter((i) => !i.is_removed).length;
+    const statusLabel = state.smartCart.status === "synced"
+      ? "Synced"
+      : (state.smartCart.status === "approved" ? "Approved" : state.smartCart.status.toUpperCase());
     document.getElementById("kpi-cart-total").textContent = fmtInr(state.smartCart.subtotal);
     document.getElementById("kpi-cart-status").textContent =
-      `${state.smartCart.status.toUpperCase()} · ${activeCount} items`;
+      `${statusLabel} · ${activeCount} items`;
     if (cartBadge) {
-      cartBadge.textContent = `${state.smartCart.status.toUpperCase()} · ${activeCount}`;
-      cartBadge.className = `badge ${state.smartCart.status === "approved" ? "badge-success" : "badge-neutral"}`;
+      cartBadge.textContent = `${statusLabel} · ${activeCount}`;
+      cartBadge.className = `badge ${(state.smartCart.status === "approved" || state.smartCart.status === "synced") ? "badge-success" : "badge-neutral"}`;
     }
   } else {
     document.getElementById("kpi-cart-total").textContent = fmtInr(0);
@@ -1134,14 +1146,18 @@ function renderSmartCart() {
     return;
   }
 
-  document.getElementById("cart-status-pill").textContent = cart.status;
+  const statusLabel = cart.status === "synced"
+    ? "Synced"
+    : (cart.status === "approved" ? "Approved" : (cart.status === "draft" ? "Draft" : cart.status));
+  document.getElementById("cart-status-pill").textContent = statusLabel;
   document.getElementById("cart-source-pill").textContent = cart.catalog_source || cart.source;
   document.getElementById("cart-subtotal-pill").textContent = fmtInr(cart.subtotal);
   document.getElementById("cart-projected-pill").textContent =
     `${fmtInr(cart.projected_week_spend)} / ${fmtInr(cart.weekly_grocery_cap)}`;
   const activeCount = cart.items.filter((i) => !i.is_removed).length;
-  approveBtn.disabled = !((cart.status === "draft" || cart.status === "approved") && activeCount > 0);
-  syncZeptoBtn.disabled = !((cart.status === "draft" || cart.status === "approved") && activeCount > 0);
+  const isActiveState = cart.status === "draft" || cart.status === "approved" || cart.status === "synced";
+  approveBtn.disabled = !(isActiveState && activeCount > 0);
+  syncZeptoBtn.disabled = !(isActiveState && activeCount > 0);
 
   if (cart.budget_warning && cart.warning_message) {
     banner.textContent = cart.warning_message;
@@ -1153,7 +1169,7 @@ function renderSmartCart() {
   if (cart.items.length === 0) {
     listEl.innerHTML = `<p class="muted">This cart has 0 active items. Click Auto-Build Draft Cart to rebuild.</p>`;
   } else {
-    const isEditable = cart.status === "draft" || cart.status === "approved";
+    const isEditable = cart.status === "draft" || cart.status === "approved" || cart.status === "synced";
     listEl.innerHTML = cart.items
       .map((item) => `
         <div class="cart-item-card ${item.is_removed ? "removed" : ""}">
@@ -1728,7 +1744,14 @@ function handleZeptoUnauthorized(err, promptEl, reasonEl, linkEl, resultEl) {
   window.open(err.data.auth_url, "zepto_oauth", "width=540,height=700");
 }
 
-async function syncToZeptoAndPay() {
+function buildClientZeptoSearchUrl(cart) {
+  const items = Array.isArray(cart?.items) ? cart.items.filter((i) => !i.is_removed) : [];
+  if (items.length === 0) return "https://www.zepto.com/search";
+  const q = [items[0].brand, items[0].item_name].filter(Boolean).join(" ").trim();
+  return q ? `https://www.zepto.com/search?query=${encodeURIComponent(q)}` : "https://www.zepto.com/search";
+}
+
+async function syncToZeptoAndPay({ allowFallback = false } = {}) {
   clearAllToasts();
   const promptEl = document.getElementById("zepto-auth-prompt");
   const reasonEl = document.getElementById("zepto-auth-reason");
@@ -1739,7 +1762,7 @@ async function syncToZeptoAndPay() {
     const res = await api("/api/smart-cart/sync-to-zepto", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({})
+      body: JSON.stringify({ allow_fallback: Boolean(allowFallback) })
     });
     promptEl.classList.add("hidden");
 
@@ -1791,9 +1814,46 @@ async function syncToZeptoAndPay() {
     }
 
     state.smartCart = res.cart;
+    if (res.checkout_url) {
+      state.lastZeptoHandoffUrl = res.checkout_url;
+    }
     const itemCount = fallbackLiveCart?.items ? deduplicateLiveCartItems(fallbackLiveCart.items).length : syncedItems.length;
     const grandTotal = res.verified_cart_subtotal ?? fallbackLiveCart?.grand_total ?? fallbackLiveCart?.subtotal ?? res.cart?.subtotal;
     const totalPart = grandTotal != null ? ` · Grand Total: ${fmtInr(grandTotal)}` : "";
+
+    if (res.sync_mode === "demo_fallback") {
+      const capStatus = res.cart?.budget_warning
+        ? `<span style="color:#b45309;font-weight:600;">${escapeHtml(res.cart.warning_message || "Weekly grocery cap exceeded")}</span>`
+        : `<span style="color:#047857;font-weight:600;">Validated within weekly grocery cap (${fmtInr(res.cart?.projected_week_spend)} / ${fmtInr(res.cart?.weekly_grocery_cap)})</span>`;
+      const handoffLinks = Array.isArray(res.handoff_links) ? res.handoff_links : [];
+      const itemLinksHtml = handoffLinks.length > 0
+        ? `<div class="row-gap" style="margin-top:8px;flex-wrap:wrap;">${handoffLinks.map((hl) =>
+            `<a class="btn btn-ghost btn-sm" href="${escapeHtml(hl.search_url)}" target="_blank" rel="noopener">Search ${escapeHtml(hl.item_name)} (×${hl.quantity}) ↗</a>`
+          ).join("")}</div>`
+        : "";
+      const primaryUrl = res.checkout_url || buildClientZeptoSearchUrl(res.cart);
+
+      resultEl.className = "notice";
+      resultEl.innerHTML = `
+        <div class="row-between" style="gap:10px;flex-wrap:wrap;">
+          <div>
+            <strong>Synced (${itemCount} item${itemCount === 1 ? "" : "s"}${totalPart}) · Demo / Zepto Search Handoff</strong>
+            <div style="margin-top:4px;">${capStatus}</div>
+            ${res.fallback_reason ? `<div class="muted" style="margin-top:3px;font-size:0.82rem;">${escapeHtml(stripUuidClutter(res.fallback_reason))}</div>` : ""}
+          </div>
+          <a class="btn btn-primary btn-sm" href="${escapeHtml(primaryUrl)}" target="_blank" rel="noopener">Open Zepto Search Handoff ↗</a>
+        </div>
+        ${itemLinksHtml}
+      `;
+      resultEl.classList.remove("hidden");
+      showToast(`Cart marked Synced (${itemCount} items${totalPart}) with Zepto handoff ready`);
+      await refreshAllData();
+      if (fallbackLiveCart) {
+        renderLiveZeptoCart(fallbackLiveCart);
+      }
+      return;
+    }
+
     resultEl.className = "notice";
     resultEl.textContent = `Synced ${itemCount} item${itemCount === 1 ? "" : "s"} to Zepto${totalPart}`;
     resultEl.classList.remove("hidden");
@@ -1803,14 +1863,19 @@ async function syncToZeptoAndPay() {
       renderLiveZeptoCart(fallbackLiveCart);
     }
   } catch (err) {
-    if (err.status === 401 && err.data?.auth_required && err.data?.auth_url) {
-      handleZeptoUnauthorized(err, promptEl, reasonEl, linkEl, resultEl);
-    } else {
-      resultEl.className = "alert-banner";
-      resultEl.textContent = stripUuidClutter(err.message);
-      resultEl.classList.remove("hidden");
-      showToast(err.message, true);
+    if (err.status === 401 && err.data?.auth_required) {
+      if (!allowFallback && err.data?.oauth_ready === false) {
+        return await syncToZeptoAndPay({ allowFallback: true });
+      }
+      if (err.data?.auth_url) {
+        handleZeptoUnauthorized(err, promptEl, reasonEl, linkEl, resultEl);
+        return;
+      }
     }
+    resultEl.className = "alert-banner";
+    resultEl.textContent = stripUuidClutter(err.message);
+    resultEl.classList.remove("hidden");
+    showToast(err.message, true);
   }
 }
 
@@ -2056,6 +2121,25 @@ async function generateZeptoCheckoutLink(confirmOrder = false) {
 
     const hasLink = Boolean(res.payment_url || res.upi_intent_url || res.web_payment_url);
 
+    if (res.sync_mode === "demo_fallback" && hasLink) {
+      clearErrorToasts();
+      const handoffUrl = res.web_payment_url || res.payment_url;
+      resultEl.className = "notice";
+      resultEl.innerHTML = `
+        <div class="row-between" style="gap:10px;flex-wrap:wrap;">
+          <div>
+            <strong>Zepto Search Handoff Ready</strong>
+            ${res.mcp_error ? `<div class="muted" style="margin-top:3px;font-size:0.82rem;">${escapeHtml(stripUuidClutter(res.mcp_error))}</div>` : ""}
+          </div>
+          <a class="btn btn-primary btn-sm" href="${escapeHtml(handoffUrl)}" target="_blank" rel="noopener">Open Zepto Search &amp; Pay ↗</a>
+        </div>
+      `;
+      resultEl.classList.remove("hidden");
+      showToast("Opening Zepto search handoff...");
+      window.open(handoffUrl, "_blank", "noopener");
+      return;
+    }
+
     // Real error when MCP returned an error or confirm_order=true failed to produce a link
     if ((res.mcp_error && !hasLink) || (res.confirm_order && !hasLink)) {
       const toolsText = Array.isArray(res.available_tools) && res.available_tools.length > 0
@@ -2195,14 +2279,29 @@ async function generateZeptoCheckoutLink(confirmOrder = false) {
       window.open(openTarget, "_blank", "noopener");
     }
   } catch (err) {
-    if (err.status === 401 && err.data?.auth_required && err.data?.auth_url) {
-      handleZeptoUnauthorized(err, promptEl, reasonEl, linkEl, resultEl);
-    } else {
-      resultEl.className = "alert-banner";
-      resultEl.textContent = err.message;
-      resultEl.classList.remove("hidden");
-      showToast(err.message, true);
+    if (err.status === 401 && err.data?.auth_required) {
+      if (err.data?.oauth_ready === false) {
+        const handoffUrl = state.lastZeptoHandoffUrl || buildClientZeptoSearchUrl(state.smartCart);
+        resultEl.className = "notice";
+        resultEl.innerHTML = `
+          <div class="row-between" style="gap:10px;flex-wrap:wrap;">
+            <strong>Zepto Search Handoff Ready (Demo Sync)</strong>
+            <a class="btn btn-primary btn-sm" href="${escapeHtml(handoffUrl)}" target="_blank" rel="noopener">Open Zepto Search ↗</a>
+          </div>
+        `;
+        resultEl.classList.remove("hidden");
+        window.open(handoffUrl, "_blank", "noopener");
+        return;
+      }
+      if (err.data?.auth_url) {
+        handleZeptoUnauthorized(err, promptEl, reasonEl, linkEl, resultEl);
+        return;
+      }
     }
+    resultEl.className = "alert-banner";
+    resultEl.textContent = err.message;
+    resultEl.classList.remove("hidden");
+    showToast(err.message, true);
   }
 }
 
@@ -2447,7 +2546,10 @@ function wireEvents() {
     }
   });
 
-  document.getElementById("cart-sync-zepto-btn").addEventListener("click", syncToZeptoAndPay);
+  document.getElementById("cart-sync-zepto-btn").addEventListener("click", () => syncToZeptoAndPay());
+  document
+    .getElementById("zepto-demo-fallback-btn")
+    ?.addEventListener("click", () => syncToZeptoAndPay({ allowFallback: true }));
   document
     .getElementById("open-zepto-cart-link")
     .addEventListener("click", () => generateZeptoCheckoutLink(false));
@@ -2505,6 +2607,11 @@ function wireEvents() {
       showToast("Zepto connected! Syncing cart...");
       await loadZeptoAccountProof({ interactive: false });
       await syncToZeptoAndPay();
+    } else if (trustedOrigin && event.data?.type === "zepto-oauth-error") {
+      document.getElementById("zepto-auth-prompt").classList.add("hidden");
+      const errCode = event.data?.error || "invalid_client";
+      showToast(`Zepto OAuth (${errCode}) unavailable — switching to Demo / Search Handoff Sync`);
+      await syncToZeptoAndPay({ allowFallback: true });
     }
   });
 

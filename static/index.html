@@ -445,6 +445,7 @@
           <div id="zepto-auth-prompt" class="notice hidden">
             <span id="zepto-auth-reason">Zepto login is required to push items to your Zepto cart. </span>
             <a id="zepto-auth-link" href="#" target="_blank" rel="noopener">Log in to Zepto</a>
+            <button id="zepto-demo-fallback-btn" type="button" class="btn btn-secondary btn-sm" style="margin-left:10px;">Use Demo / Search Handoff Sync</button>
           </div>
 
           <div id="zepto-sync-result" class="hidden" role="alert"></div>
@@ -694,8 +695,12 @@
   </div>
 
   <script>
-    // Leave "" for same-origin localhost, or set to your Render backend URL (e.g. "https://finpulse-api.onrender.com") on Vercel.
-    window.API_BASE_URL = "https://finpulse-ai-iqos.onrender.com";
+    window.API_BASE_URL =
+      window.location.hostname === "localhost" ||
+      window.location.hostname === "127.0.0.1" ||
+      window.location.hostname === "[::1]"
+        ? ""
+        : "https://finpulse-ai-iqos.onrender.com";
   </script>
   <script src="/static/app.js"></script>
 </body>

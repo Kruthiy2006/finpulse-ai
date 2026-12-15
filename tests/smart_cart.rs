@@ -1488,3 +1488,167 @@ async fn smart_cart_zepto_sync_does_not_block_on_empty_addresses_and_surfaces_ra
     assert_eq!(ok_body["pushed_items"], 1);
     assert_eq!(ok_body["synced_items"][0]["zepto_product_id"], "zpt-amul-999");
 }
+
+#[tokio::test]
+async fn vercel_preview_and_localhost_cors_allow_credentials() {
+    let app = setup_app_with_mcp("disabled").await;
+
+    let vercel_origin = "https://finpulse-ai-static-q7m05oqbg-shree-projects6.vercel.app";
+    let preflight = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/api/auth/me")
+                .header(header::ORIGIN, vercel_origin)
+                .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "authorization,content-type")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        preflight.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).and_then(|v| v.to_str().ok()),
+        Some(vercel_origin)
+    );
+    assert_eq!(
+        preflight
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+
+    let local_origin = "http://localhost:3000";
+    let local_req = app
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/api/smart-cart/sync-to-zepto")
+                .header(header::ORIGIN, local_origin)
+                .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "authorization,content-type")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        local_req.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).and_then(|v| v.to_str().ok()),
+        Some(local_origin)
+    );
+    assert_eq!(
+        local_req
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+}
+
+#[tokio::test]
+async fn zepto_sync_uses_demo_fallback_when_oauth_client_rejected_invalid_client() {
+    use axum::routing::get;
+
+    let mock_oauth_reject_router = Router::new()
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(|| async {
+                Json(json!({
+                    "authorization_endpoint": "http://mock.zepto.local/authorize",
+                    "token_endpoint": "http://mock.zepto.local/token",
+                    "registration_endpoint": "http://mock.zepto.local/register"
+                }))
+            }),
+        )
+        .route(
+            "/register",
+            post(|| async {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "invalid_client",
+                        "error_description": "Client redirect_uri not whitelisted"
+                    })),
+                )
+            }),
+        );
+
+    let db = DbPool::connect(Some("sqlite::memory:"))
+        .await
+        .expect("connect sqlite memory");
+    db.migrate().await.expect("run migrations");
+    let mut app_state = AppState::with_zepto_mcp_url(
+        db,
+        false,
+        "http://mock.zepto.local/mcp".to_string(),
+    );
+    app_state.mcp_transport = Arc::new(MockAxumMcpTransport(mock_oauth_reject_router));
+    let app = build_router(app_state);
+
+    let cookie = register_user(&app, "fallback_zepto@example.com", 500.0).await;
+
+    let _ = send_req(
+        &app,
+        "POST",
+        "/api/smart-cart/items",
+        Some(json!({
+            "item_name": "Amul Gold Milk",
+            "brand": "Amul",
+            "quantity": 2,
+            "unit_price": 300.0
+        })),
+        Some(&cookie),
+    )
+    .await;
+
+    // Without any Zepto token and with OAuth registration failing invalid_client,
+    // Sync falls back cleanly instead of returning a broken 401 OAuth URL.
+    let sync_resp = send_req(
+        &app,
+        "POST",
+        "/api/smart-cart/sync-to-zepto",
+        Some(json!({})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(sync_resp.status(), StatusCode::OK);
+    let sync_body = json_body(sync_resp).await;
+    assert_eq!(sync_body["synced"], true);
+    assert_eq!(sync_body["sync_mode"], "demo_fallback");
+    assert_eq!(sync_body["cart"]["status"], "synced");
+    assert_eq!(sync_body["cart"]["subtotal"], 600.0);
+    assert_eq!(sync_body["cart"]["budget_warning"], true);
+    assert!(sync_body["fallback_reason"]
+        .as_str()
+        .unwrap()
+        .contains("invalid_client"));
+    assert!(sync_body["checkout_url"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://www.zepto.com/search?query="));
+    assert_eq!(sync_body["handoff_links"].as_array().unwrap().len(), 1);
+    assert_eq!(sync_body["transaction"]["source"], "zepto_sync");
+
+    // GET /api/smart-cart confirms smart_cart_orders persisted as status=synced
+    let fetched = json_body(send_req(&app, "GET", "/api/smart-cart", None, Some(&cookie)).await).await;
+    assert_eq!(fetched["status"], "synced");
+
+    // Checkout link endpoint also returns demo search handoff URL cleanly instead of 401
+    let checkout_resp = send_req(
+        &app,
+        "POST",
+        "/api/smart-cart/zepto-checkout-link",
+        Some(json!({ "confirm_order": false })),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(checkout_resp.status(), StatusCode::OK);
+    let checkout_body = json_body(checkout_resp).await;
+    assert_eq!(checkout_body["sync_mode"], "demo_fallback");
+    assert!(checkout_body["web_payment_url"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://www.zepto.com/search?query="));
+}

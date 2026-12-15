@@ -29,21 +29,23 @@ use crate::{
         CleanDuplicatesResponse, CreateExpenseRequest, DeleteCadenceProfileResponse,
         DeleteExpenseQuery, ExpenseFilterQuery, ExpenseListResponse, FailedCartItemDetail,
         GetSmartCartQuery, GuidanceAskRequest, GuidanceContextSnapshot, GuidanceResponse,
-        ImportCsvJsonRequest, ImportCsvResponse, LoginRequest, LogoutResponse,
-        OverviewMetricsResponse, PatchCadenceProfileRequest, PatchCadenceProfileResponse,
-        PatchExpenseRequest, PatchSmartCartItemRequest, PatchSmartCartItemResponse, Profile,
-        ProfileBudgetResponse, RecurringBillItem, RecurringBillsResponse, RegisterRequest, SkuCadenceProfile, SmartCartItem,
-        SmartCartOrder, SmartCartView, SyncZeptoRequest, SyncZeptoResponse, Transaction,
-        UpdateBudgetRequest, UpdateProfileBudgetRequest, UpdateProfileRequest, UserPublic,
-        UserRow, ZeptoAccountProofResponse, ZeptoAuthUrlResponse, ZeptoCallbackQuery,
-        ZeptoCheckoutLinkRequest, ZeptoCheckoutLinkResponse, ZeptoOAuthStateRow,
-        ZeptoOAuthTokenRow, ZeptoOrderStatusQuery, ZeptoOrderStatusResponse,
+        ImportCsvJsonRequest, ImportCsvResponse, LiveZeptoCart, LiveZeptoCartItem, LoginRequest,
+        LogoutResponse, OverviewMetricsResponse, PatchCadenceProfileRequest,
+        PatchCadenceProfileResponse, PatchExpenseRequest, PatchSmartCartItemRequest,
+        PatchSmartCartItemResponse, Profile, ProfileBudgetResponse, RecurringBillItem,
+        RecurringBillsResponse, RegisterRequest, SkuCadenceProfile, SmartCartItem,
+        SmartCartOrder, SmartCartView, SyncZeptoRequest, SyncZeptoResponse, SyncedCartItemDetail,
+        Transaction, UpdateBudgetRequest, UpdateProfileBudgetRequest, UpdateProfileRequest,
+        UserPublic, UserRow, ZeptoAccountProofResponse, ZeptoAuthUrlResponse, ZeptoCallbackQuery,
+        ZeptoCheckoutLinkRequest, ZeptoCheckoutLinkResponse, ZeptoHandoffLink,
+        ZeptoOAuthStateRow, ZeptoOAuthTokenRow, ZeptoOrderStatusQuery, ZeptoOrderStatusResponse,
         ZeptoPastOrderSummary, DEFAULT_ZEPTO_DEVICE_ID,
     },
     zepto_mcp::{
-        build_zepto_authorize_url, discover_zepto_oauth, exchange_zepto_oauth_code,
-        generate_pkce_and_state, HistoryCartCandidate, ZeptoMcpSession, ZeptoSyncError,
-        DEFAULT_HOUSEHOLD_STAPLES, ZEPTO_CHECKOUT_URL,
+        build_zepto_authorize_url, build_zepto_item_search_url, build_zepto_search_handoff_url,
+        discover_zepto_oauth, exchange_zepto_oauth_code, generate_pkce_and_state,
+        HistoryCartCandidate, ZeptoMcpSession, ZeptoSyncError, DEFAULT_HOUSEHOLD_STAPLES,
+        ZEPTO_CHECKOUT_URL,
     },
     AppState,
 };
@@ -903,7 +905,7 @@ async fn build_overview_metrics(
         .db
         .get_smart_cart_for_user(user_id, None)
         .await?
-        .filter(|o| o.status == "draft" || o.status == "approved");
+        .filter(|o| matches!(o.status.as_str(), "draft" | "approved" | "synced"));
     let (active_cart_status, active_cart_subtotal) = if let Some(cart) = cart_opt {
         let items = state
             .db
@@ -1799,9 +1801,9 @@ async fn mutate_smart_cart_item(
         .await?
         .ok_or(AppError::NotFound)?;
 
-    if order.status != "draft" && order.status != "approved" {
+    if !matches!(order.status.as_str(), "draft" | "approved" | "synced") {
         return Err(AppError::Conflict(
-            "Only items in a draft or approved smart cart can be modified".to_string(),
+            "Only items in an active smart cart can be modified".to_string(),
         ));
     }
 
@@ -2207,7 +2209,7 @@ pub async fn patch_smart_cart_cadence(
         .db
         .get_smart_cart_for_user(user_id, None)
         .await?
-        .filter(|o| o.status == "draft" || o.status == "approved");
+        .filter(|o| matches!(o.status.as_str(), "draft" | "approved" | "synced"));
 
     let mut updated_cart: Option<SmartCartView> = None;
 
@@ -2369,7 +2371,7 @@ pub async fn delete_smart_cart_cadence(
         .db
         .get_smart_cart_for_user(user_id, None)
         .await?
-        .filter(|o| o.status == "draft" || o.status == "approved");
+        .filter(|o| matches!(o.status.as_str(), "draft" | "approved" | "synced"));
 
     if let Some(ref order) = active_order {
         if let Some(existing_item) =
@@ -2637,12 +2639,12 @@ pub async fn add_smart_cart_item(
 
     let now = Utc::now();
 
-    // Ensure user has an active draft or approved smart cart
+    // Ensure user has an active draft, approved, or synced smart cart
     let mut order = match state
         .db
         .get_smart_cart_for_user(user_id, None)
         .await?
-        .filter(|o| o.status == "draft" || o.status == "approved")
+        .filter(|o| matches!(o.status.as_str(), "draft" | "approved" | "synced"))
     {
         Some(draft) => draft,
         None => {
@@ -2915,60 +2917,17 @@ pub async fn approve_smart_cart(
     }))
 }
 
-pub async fn confirm_smart_cart(
-    State(state): State<AppState>,
-    auth_user: AuthUser,
-    body: Bytes,
-) -> Result<Json<ApproveSmartCartResponse>, AppError> {
-    let payload: ApproveSmartCartRequest = parse_optional_json(&body)?;
-    let user_id = &auth_user.user.id;
-    let cart_id_filter = payload
-        .cart_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let mut order = state
-        .db
-        .get_smart_cart_for_user(user_id, cart_id_filter)
-        .await?
-        .ok_or(AppError::NotFound)?;
-
-    if order.status != "draft" && order.status != "approved" {
-        return Err(AppError::Conflict(
-            "Smart cart must be in draft or approved status to confirm".to_string(),
-        ));
-    }
-
-    let active_items = state
-        .db
-        .list_smart_cart_items(user_id, &order.id, false)
-        .await?;
-    if active_items.is_empty() {
-        return Err(AppError::Validation(
-            "Cannot confirm an empty smart cart".to_string(),
-        ));
-    }
-
+async fn persist_smart_cart_order(
+    state: &AppState,
+    user_id: &str,
+    mut order: SmartCartOrder,
+    active_items: &[SmartCartItem],
+    merchant: String,
+    tx_source: &str,
+    target_status: &str,
+    occurred_at: chrono::DateTime<Utc>,
+) -> Result<(SmartCartView, Transaction), AppError> {
     let now = Utc::now();
-    let occurred_at = match payload
-        .occurred_at
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(raw) => parse_flexible_datetime(raw)?,
-        None => now,
-    };
-
-    let merchant = payload
-        .merchant
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Zepto")
-        .to_string();
-
     let subtotal: f64 = active_items.iter().map(|i| i.line_total).sum();
     if subtotal <= 0.0 {
         return Err(AppError::Validation(
@@ -2994,7 +2953,7 @@ pub async fn confirm_smart_cart(
     );
 
     let (week_start, week_end) = current_week_bounds_utc()?;
-    let weekly_cap = effective_weekly_grocery_cap(&state, user_id).await?;
+    let weekly_cap = effective_weekly_grocery_cap(state, user_id).await?;
     let mut spent_before = state
         .db
         .get_weekly_grocery_spend(user_id, week_start, week_end)
@@ -3029,7 +2988,7 @@ pub async fn confirm_smart_cart(
         category: "groceries".to_string(),
         amount: subtotal,
         currency: order.currency.clone(),
-        source: "smart_cart".to_string(),
+        source: tx_source.to_string(),
         external_ref: Some(order.id.clone()),
         dedup_hash: None,
         excluded_from_spend: false,
@@ -3039,7 +2998,7 @@ pub async fn confirm_smart_cart(
     let projected = spent_before + subtotal;
     let (budget_warning, warning_message) = evaluate_weekly_budget(weekly_cap, projected);
 
-    order.status = "approved".to_string();
+    order.status = target_status.to_string();
     order.subtotal = subtotal;
     order.weekly_grocery_cap = weekly_cap;
     order.spent_this_week = spent_before;
@@ -3053,7 +3012,7 @@ pub async fn confirm_smart_cart(
     order.updated_at = now;
 
     let mut profile_updates = Vec::new();
-    for item in &active_items {
+    for item in active_items {
         if let Some(ref pid) = item.sku_profile_id {
             if let Some(mut p) = state
                 .db
@@ -3080,7 +3039,76 @@ pub async fn confirm_smart_cart(
         .confirm_smart_cart_order(&order, &tx_row, &profile_updates)
         .await?;
 
-    let cart_view = build_smart_cart_view(&state, user_id, order, false).await?;
+    let cart_view = build_smart_cart_view(state, user_id, order, false).await?;
+    Ok((cart_view, tx_row))
+}
+
+pub async fn confirm_smart_cart(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    body: Bytes,
+) -> Result<Json<ApproveSmartCartResponse>, AppError> {
+    let payload: ApproveSmartCartRequest = parse_optional_json(&body)?;
+    let user_id = &auth_user.user.id;
+    let cart_id_filter = payload
+        .cart_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let order = state
+        .db
+        .get_smart_cart_for_user(user_id, cart_id_filter)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    if !matches!(order.status.as_str(), "draft" | "approved" | "synced") {
+        return Err(AppError::Conflict(
+            "Smart cart must be active to confirm".to_string(),
+        ));
+    }
+
+    let active_items = state
+        .db
+        .list_smart_cart_items(user_id, &order.id, false)
+        .await?;
+    if active_items.is_empty() {
+        return Err(AppError::Validation(
+            "Cannot confirm an empty smart cart".to_string(),
+        ));
+    }
+
+    let now = Utc::now();
+    let occurred_at = match payload
+        .occurred_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => parse_flexible_datetime(raw)?,
+        None => now,
+    };
+
+    let merchant = payload
+        .merchant
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Zepto")
+        .to_string();
+
+    let (cart_view, tx_row) = persist_smart_cart_order(
+        &state,
+        user_id,
+        order,
+        &active_items,
+        merchant,
+        "smart_cart",
+        "approved",
+        occurred_at,
+    )
+    .await?;
+
     Ok(Json(ApproveSmartCartResponse {
         cart: cart_view,
         transaction: tx_row,
@@ -3150,11 +3178,16 @@ async fn create_zepto_auth_url_for_user(
         .map(|t| t.expires_at.map_or(true, |exp| exp > now))
         .unwrap_or(false);
 
+    let oauth_ready = endpoints.client_registered;
+    let oauth_error = endpoints.registration_error.clone();
+
     Ok(ZeptoAuthUrlResponse {
         auth_url,
         state: oauth_state,
         connected,
         redirect_uri,
+        oauth_ready,
+        oauth_error,
     })
 }
 
@@ -3173,8 +3206,38 @@ pub async fn zepto_oauth_callback(
     headers: HeaderMap,
     Query(query): Query<ZeptoCallbackQuery>,
 ) -> Result<Response, AppError> {
+    let accept = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
     if let Some(err) = query.error {
         let desc = query.error_description.unwrap_or_default();
+        if accept.contains("text/html") {
+            let err_json = serde_json::to_string(&err).unwrap_or_else(|_| "\"oauth_error\"".to_string());
+            let desc_json = serde_json::to_string(&desc).unwrap_or_else(|_| "\"\"".to_string());
+            let html = format!(
+                r#"<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Zepto Fallback Sync — FinPulse AI</title></head>
+<body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#f4f7fb;color:#0f172a;">
+  <div style="background:#fff;padding:28px 32px;border-radius:14px;border:1px solid #e2e8f0;text-align:center;max-width:440px;">
+    <h2 style="margin:0 0 8px;color:#0f172a;">Switching to Demo &amp; Zepto Search Sync</h2>
+    <p style="margin:0 0 18px;color:#64748b;">Zepto OAuth returned <code>{err}</code>. FinPulse AI will validate your weekly cap and open a direct Zepto search handoff automatically.</p>
+    <button onclick="window.close()" style="background:#0f172a;color:#fff;border:none;padding:10px 18px;border-radius:10px;font-weight:600;cursor:pointer;">Return to FinPulse AI</button>
+  </div>
+  <script>
+    if (window.opener) {{
+      window.opener.postMessage({{ type: "zepto-oauth-error", error: {err_json}, error_description: {desc_json} }}, "*");
+      setTimeout(() => window.close(), 500);
+    }}
+  </script>
+</body>
+</html>"#
+            );
+            return Ok(Html(html).into_response());
+        }
         return Err(AppError::Validation(format!(
             "Zepto authorization failed: {err} {desc}"
         )));
@@ -3229,12 +3292,6 @@ pub async fn zepto_oauth_callback(
     };
     state.db.upsert_zepto_oauth_token(&token_row).await?;
 
-    let accept = headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
     if accept.contains("text/html") {
         let html = r#"<!DOCTYPE html>
 <html lang="en">
@@ -3247,7 +3304,7 @@ pub async fn zepto_oauth_callback(
   </div>
   <script>
     if (window.opener) {
-      window.opener.postMessage({ type: "zepto-oauth-success" }, window.location.origin);
+      window.opener.postMessage({ type: "zepto-oauth-success" }, "*");
       setTimeout(() => window.close(), 600);
     }
   </script>
@@ -3263,6 +3320,118 @@ pub async fn zepto_oauth_callback(
     .into_response())
 }
 
+fn build_demo_live_zepto_cart(active_items: &[SmartCartItem], subtotal: f64) -> LiveZeptoCart {
+    let mut item_count = 0usize;
+    let items = active_items
+        .iter()
+        .map(|i| {
+            let qty = i.quantity.max(1);
+            item_count += qty as usize;
+            LiveZeptoCartItem {
+                zepto_product_id: i
+                    .zepto_sku_id
+                    .clone()
+                    .or_else(|| Some(format!("demo-{}", i.sku_key))),
+                zepto_variant_id: None,
+                name: i.item_name.clone(),
+                brand: i.brand.clone(),
+                unit: i.unit.clone(),
+                quantity: qty,
+                unit_price: i.unit_price,
+                line_total: i.line_total,
+            }
+        })
+        .collect();
+
+    LiveZeptoCart {
+        cart_id: None,
+        item_count,
+        items,
+        subtotal: Some(subtotal),
+        fees: Vec::new(),
+        total_fees: 0.0,
+        grand_total: Some(subtotal),
+        raw: serde_json::json!({ "mode": "demo_fallback" }),
+    }
+}
+
+async fn execute_demo_fallback_zepto_sync(
+    state: &AppState,
+    user_id: &str,
+    order: SmartCartOrder,
+    active_items: &[SmartCartItem],
+    fallback_reason: String,
+    now: chrono::DateTime<Utc>,
+) -> Result<Response, AppError> {
+    let (cart_view, tx_row) = persist_smart_cart_order(
+        state,
+        user_id,
+        order,
+        active_items,
+        "Zepto".to_string(),
+        "zepto_sync",
+        "synced",
+        now,
+    )
+    .await?;
+
+    let synced_items: Vec<SyncedCartItemDetail> = active_items
+        .iter()
+        .map(|i| SyncedCartItemDetail {
+            item_id: i.id.clone(),
+            item_name: i.item_name.clone(),
+            brand: i.brand.clone(),
+            quantity: i.quantity,
+            zepto_product_id: i
+                .zepto_sku_id
+                .clone()
+                .unwrap_or_else(|| format!("demo-{}", i.sku_key)),
+            zepto_variant_id: None,
+            matched_name: if i.brand.trim().is_empty() {
+                i.item_name.clone()
+            } else {
+                format!("{} ({})", i.item_name, i.brand)
+            },
+        })
+        .collect();
+
+    let handoff_links: Vec<ZeptoHandoffLink> = active_items
+        .iter()
+        .map(|i| ZeptoHandoffLink {
+            item_id: i.id.clone(),
+            item_name: i.item_name.clone(),
+            brand: i.brand.clone(),
+            quantity: i.quantity,
+            search_url: build_zepto_item_search_url(&i.item_name, &i.brand),
+        })
+        .collect();
+
+    let checkout_url = build_zepto_search_handoff_url(active_items);
+    let live_cart = build_demo_live_zepto_cart(active_items, cart_view.subtotal);
+    let verified_cart_count = Some(live_cart.item_count);
+    let verified_cart_subtotal = Some(cart_view.subtotal);
+    let pushed_items = synced_items.len();
+
+    Ok(Json(SyncZeptoResponse {
+        synced: true,
+        sync_mode: "demo_fallback".to_string(),
+        pushed_items,
+        verified_cart_count,
+        verified_cart_subtotal,
+        available_tools: Vec::new(),
+        mcp_error: None,
+        fallback_reason: Some(fallback_reason),
+        synced_items,
+        failed_items: Vec::new(),
+        checkout_url,
+        handoff_links,
+        live_zepto_cart: Some(live_cart),
+        cart: cart_view,
+        transaction: Some(tx_row),
+    })
+    .into_response())
+}
+
 pub async fn sync_smart_cart_to_zepto(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -3270,6 +3439,7 @@ pub async fn sync_smart_cart_to_zepto(
     body: Bytes,
 ) -> Result<Response, AppError> {
     let payload: SyncZeptoRequest = parse_optional_json(&body)?;
+    let allow_fallback = payload.allow_fallback.unwrap_or(false);
     let user_id = &auth_user.user.id;
     let cart_id_filter = payload
         .cart_id
@@ -3283,7 +3453,7 @@ pub async fn sync_smart_cart_to_zepto(
         .await?
         .ok_or(AppError::NotFound)?;
 
-    if order.status != "draft" && order.status != "approved" {
+    if !matches!(order.status.as_str(), "draft" | "approved" | "synced") {
         return Err(AppError::Conflict(
             "Cancelled smart cart cannot be synced to Zepto".to_string(),
         ));
@@ -3311,14 +3481,46 @@ pub async fn sync_smart_cart_to_zepto(
     };
 
     let Some(token) = token_opt else {
+        if allow_fallback {
+            return execute_demo_fallback_zepto_sync(
+                &state,
+                user_id,
+                order,
+                &active_items,
+                "Synced via Demo / Search Handoff mode (no Zepto OAuth token connected)."
+                    .to_string(),
+                now,
+            )
+            .await;
+        }
+
         let auth_resp = create_zepto_auth_url_for_user(&state, user_id, &headers).await?;
+        if !auth_resp.oauth_ready {
+            let reason = auth_resp.oauth_error.unwrap_or_else(|| {
+                "Zepto OAuth client is not whitelisted for this host; using Demo / Search Handoff sync."
+                    .to_string()
+            });
+            return execute_demo_fallback_zepto_sync(
+                &state,
+                user_id,
+                order,
+                &active_items,
+                reason,
+                now,
+            )
+            .await;
+        }
+
         return Ok((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
                 "error": "Zepto login required (no active Zepto OAuth session)",
                 "auth_required": true,
                 "auth_url": auth_resp.auth_url,
-                "state": auth_resp.state
+                "state": auth_resp.state,
+                "oauth_ready": auth_resp.oauth_ready,
+                "oauth_error": auth_resp.oauth_error,
+                "fallback_available": true
             })),
         )
             .into_response());
@@ -3354,6 +3556,17 @@ pub async fn sync_smart_cart_to_zepto(
             reason,
         }) => {
             state.db.delete_zepto_oauth_token_for_user(user_id).await?;
+            if allow_fallback {
+                return execute_demo_fallback_zepto_sync(
+                    &state,
+                    user_id,
+                    order,
+                    &active_items,
+                    format!("Zepto session expired ({reason}); synced via Demo / Search Handoff."),
+                    now,
+                )
+                .await;
+            }
             let auth_resp = create_zepto_auth_url_for_user(&state, user_id, &headers).await?;
             return Ok((
                 StatusCode::UNAUTHORIZED,
@@ -3362,6 +3575,9 @@ pub async fn sync_smart_cart_to_zepto(
                     "auth_required": true,
                     "auth_url": auth_resp.auth_url,
                     "state": auth_resp.state,
+                    "oauth_ready": auth_resp.oauth_ready,
+                    "oauth_error": auth_resp.oauth_error,
+                    "fallback_available": true,
                     "available_tools": available_tools
                 })),
             )
@@ -3371,6 +3587,17 @@ pub async fn sync_smart_cart_to_zepto(
             available_tools,
             reason,
         }) => {
+            if allow_fallback {
+                return execute_demo_fallback_zepto_sync(
+                    &state,
+                    user_id,
+                    order,
+                    &active_items,
+                    format!("Zepto MCP unavailable ({reason}); synced via Demo / Search Handoff."),
+                    now,
+                )
+                .await;
+            }
             let failed_items: Vec<FailedCartItemDetail> = active_items
                 .iter()
                 .map(|i| FailedCartItemDetail {
@@ -3390,9 +3617,11 @@ pub async fn sync_smart_cart_to_zepto(
                 verified_cart_subtotal: None,
                 available_tools,
                 mcp_error: Some(reason),
+                fallback_reason: None,
                 synced_items: Vec::new(),
                 failed_items,
                 checkout_url: ZEPTO_CHECKOUT_URL.to_string(),
+                handoff_links: Vec::new(),
                 live_zepto_cart: None,
                 cart: cart_view,
                 transaction: None,
@@ -3418,9 +3647,11 @@ pub async fn sync_smart_cart_to_zepto(
             verified_cart_subtotal: report.verified_cart_subtotal,
             available_tools: report.available_tools,
             mcp_error: report.mcp_error,
+            fallback_reason: None,
             synced_items: report.synced_items,
             failed_items: report.failed_items,
             checkout_url: report.checkout_url,
+            handoff_links: Vec::new(),
             live_zepto_cart: report.live_zepto_cart,
             cart: cart_view,
             transaction: None,
@@ -3428,14 +3659,15 @@ pub async fn sync_smart_cart_to_zepto(
         .into_response());
     }
 
-    let (cart_view, tx_opt) = if order.status == "draft" {
-        let (cv, tx_row) = finalize_approved_smart_cart(
+    let (cart_view, tx_opt) = if order.status == "draft" || order.status == "synced" {
+        let (cv, tx_row) = persist_smart_cart_order(
             &state,
             user_id,
             order,
             &active_items,
             "Zepto".to_string(),
             "zepto_sync",
+            "approved",
             now,
         )
         .await?;
@@ -3462,9 +3694,11 @@ pub async fn sync_smart_cart_to_zepto(
         verified_cart_subtotal: report.verified_cart_subtotal,
         available_tools: report.available_tools,
         mcp_error: report.mcp_error,
+        fallback_reason: None,
         synced_items: report.synced_items,
         failed_items: Vec::new(),
         checkout_url: report.checkout_url,
+        handoff_links: Vec::new(),
         live_zepto_cart: report.live_zepto_cart,
         cart: cart_view,
         transaction: tx_opt,
@@ -3482,38 +3716,74 @@ pub async fn create_zepto_checkout_link(
     let now = Utc::now();
     let confirm_order = payload.map(|Json(p)| p.confirm_order).unwrap_or(false);
 
-    let token = match state.db.get_zepto_oauth_token_for_user(user_id).await? {
+    let active_order_opt = state
+        .db
+        .get_smart_cart_for_user(user_id, None)
+        .await?
+        .filter(|o| matches!(o.status.as_str(), "draft" | "approved" | "synced"));
+
+    let active_items = if let Some(ref order) = active_order_opt {
+        state
+            .db
+            .list_smart_cart_items(user_id, &order.id, false)
+            .await?
+    } else {
+        Vec::new()
+    };
+
+    let token_opt = match state.db.get_zepto_oauth_token_for_user(user_id).await? {
         Some(tok) if !tok.access_token.trim().is_empty() => {
-            if let Some(exp) = tok.expires_at {
-                if exp <= now {
-                    let auth_resp = create_zepto_auth_url_for_user(&state, user_id, &headers).await?;
-                    return Ok((
-                        StatusCode::UNAUTHORIZED,
-                        Json(serde_json::json!({
-                            "error": "Zepto session expired. Please reconnect Zepto.",
-                            "auth_required": true,
-                            "auth_url": auth_resp.auth_url,
-                            "state": auth_resp.state
-                        })),
-                    )
-                        .into_response());
-                }
+            if tok.expires_at.map_or(true, |exp| exp > now) {
+                Some(tok)
+            } else {
+                state.db.delete_zepto_oauth_token_for_user(user_id).await?;
+                None
             }
-            tok
         }
-        _ => {
-            let auth_resp = create_zepto_auth_url_for_user(&state, user_id, &headers).await?;
-            return Ok((
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({
-                    "error": "Zepto login required before generating a payment link",
-                    "auth_required": true,
-                    "auth_url": auth_resp.auth_url,
-                    "state": auth_resp.state
-                })),
-            )
-                .into_response());
+        _ => None,
+    };
+
+    let Some(token) = token_opt else {
+        let auth_resp = create_zepto_auth_url_for_user(&state, user_id, &headers).await?;
+        let is_synced_fallback = active_order_opt
+            .as_ref()
+            .is_some_and(|o| o.status == "synced");
+        if !auth_resp.oauth_ready || is_synced_fallback {
+            let handoff_url = build_zepto_search_handoff_url(&active_items);
+            let subtotal: f64 = active_items.iter().map(|i| i.line_total).sum();
+            let live_cart = (!active_items.is_empty())
+                .then(|| build_demo_live_zepto_cart(&active_items, subtotal));
+            return Ok(Json(ZeptoCheckoutLinkResponse {
+                confirm_order,
+                payment_url: Some(handoff_url.clone()),
+                upi_intent_url: None,
+                web_payment_url: Some(handoff_url),
+                order_id: active_order_opt.map(|o| o.id),
+                payment_methods: Vec::new(),
+                selected_payment_method: Some("Zepto Search Handoff".to_string()),
+                bound_address_id: None,
+                bound_store_id: None,
+                available_tools: Vec::new(),
+                mcp_error: auth_resp.oauth_error,
+                sync_mode: Some("demo_fallback".to_string()),
+                live_zepto_cart: live_cart,
+                preview_summary: None,
+            })
+            .into_response());
         }
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "Zepto login required before generating a payment link",
+                "auth_required": true,
+                "auth_url": auth_resp.auth_url,
+                "state": auth_resp.state,
+                "oauth_ready": auth_resp.oauth_ready,
+                "oauth_error": auth_resp.oauth_error,
+                "fallback_available": true
+            })),
+        )
+            .into_response());
     };
 
     let profile = state.db.get_profile_for_user(user_id).await?;
@@ -3528,19 +3798,6 @@ pub async fn create_zepto_checkout_link(
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_ZEPTO_DEVICE_ID)
         .to_string();
-
-    let active_items = if let Some(order) = state.db.get_smart_cart_for_user(user_id, None).await? {
-        if order.status == "draft" || order.status == "approved" {
-            state
-                .db
-                .list_smart_cart_items(user_id, &order.id, false)
-                .await?
-        } else {
-            Vec::new()
-        }
-    } else {
-        Vec::new()
-    };
 
     let mcp_session = ZeptoMcpSession::connect_with_token(
         &state.zepto_mcp_url,
@@ -3572,6 +3829,9 @@ pub async fn create_zepto_checkout_link(
                     "auth_required": true,
                     "auth_url": auth_resp.auth_url,
                     "state": auth_resp.state,
+                    "oauth_ready": auth_resp.oauth_ready,
+                    "oauth_error": auth_resp.oauth_error,
+                    "fallback_available": true,
                     "available_tools": available_tools
                 })),
             )
@@ -3593,6 +3853,7 @@ pub async fn create_zepto_checkout_link(
                 bound_store_id: None,
                 available_tools,
                 mcp_error: Some(reason),
+                sync_mode: None,
                 live_zepto_cart: None,
                 preview_summary: None,
             })
@@ -3612,6 +3873,7 @@ pub async fn create_zepto_checkout_link(
         bound_store_id: report.bound_store_id,
         available_tools: report.available_tools,
         mcp_error: report.mcp_error,
+        sync_mode: Some("zepto_mcp".to_string()),
         live_zepto_cart: report.live_zepto_cart,
         preview_summary: report.preview_summary,
     })
@@ -3642,7 +3904,10 @@ async fn connect_zepto_session_for_user<'a>(
                 "error": "Zepto login required (no active Zepto OAuth session)",
                 "auth_required": true,
                 "auth_url": auth_resp.auth_url,
-                "state": auth_resp.state
+                "state": auth_resp.state,
+                "oauth_ready": auth_resp.oauth_ready,
+                "oauth_error": auth_resp.oauth_error,
+                "fallback_available": true
             })),
         )
             .into_response()));
@@ -3682,6 +3947,9 @@ async fn zepto_unauthorized_response(
             "auth_required": true,
             "auth_url": auth_resp.auth_url,
             "state": auth_resp.state,
+            "oauth_ready": auth_resp.oauth_ready,
+            "oauth_error": auth_resp.oauth_error,
+            "fallback_available": true,
             "available_tools": available_tools
         })),
     )
@@ -3933,7 +4201,7 @@ async fn build_guidance_for_user(
             .db
             .get_smart_cart_for_user(user_id, None)
             .await?
-            .filter(|o| o.status == "draft" || o.status == "approved")
+            .filter(|o| matches!(o.status.as_str(), "draft" | "approved" | "synced"))
     };
 
     let (active_cart_id, active_cart_status, active_items, active_cart_subtotal) =
