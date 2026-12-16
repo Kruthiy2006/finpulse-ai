@@ -1680,7 +1680,7 @@ async fn zepto_sandbox_connect_never_redirects_to_auth_zepto_without_client_id()
     let auth_url_body = json_body(auth_url_resp).await;
     assert_eq!(auth_url_body["oauth_ready"], false);
     assert_eq!(auth_url_body["sandbox_mode"], true);
-    assert!(!auth_url_body["auth_url"].as_str().unwrap().contains("auth.zepto.co.in"));
+    assert_eq!(auth_url_body["auth_url"], "https://www.zeptonow.com");
 
     // 2. POST /api/zepto/connect immediately connects local sandbox session in SQLite
     let connect_resp = send_req(

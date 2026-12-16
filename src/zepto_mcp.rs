@@ -2958,10 +2958,10 @@ pub fn build_zepto_authorize_url(
     code_challenge: &str,
 ) -> String {
     if endpoints.authorization_endpoint.trim().is_empty() {
-        return String::new();
+        return ZEPTO_DIRECT_URL.to_string();
     }
     let Ok(mut url) = reqwest::Url::parse(&endpoints.authorization_endpoint) else {
-        return String::new();
+        return ZEPTO_DIRECT_URL.to_string();
     };
     {
         let mut qp = url.query_pairs_mut();

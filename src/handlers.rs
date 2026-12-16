@@ -3460,7 +3460,7 @@ async fn create_zepto_auth_url_for_user(
     let auth_url = if has_external_authorize {
         build_zepto_authorize_url(&endpoints, &redirect_uri, &oauth_state, &code_challenge)
     } else {
-        String::new()
+        ZEPTO_DIRECT_URL.to_string()
     };
 
     let connected = state
