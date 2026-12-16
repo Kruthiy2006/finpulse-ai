@@ -2798,7 +2798,7 @@ pub async fn discover_zepto_oauth(
         || mcp_url.trim().eq_ignore_ascii_case("offline");
     let is_real_zepto_host = mcp_url.to_ascii_lowercase().contains("zepto.co.in");
 
-    if env_client_id.is_none() && (skip_network || is_real_zepto_host) {
+    if skip_network || is_real_zepto_host {
         return ZeptoOAuthEndpoints {
             authorization_endpoint: String::new(),
             token_endpoint: String::new(),
@@ -2806,7 +2806,7 @@ pub async fn discover_zepto_oauth(
             scope: Some("sandbox".to_string()),
             client_registered: false,
             registration_error: Some(
-                "ZEPTO_CLIENT_ID is not configured; using local sandbox Zepto session instead of auth.zepto.co.in."
+                "Using local/sandbox Zepto session (auth.zepto.co.in redirect disabled)."
                     .to_string(),
             ),
         };
@@ -2868,7 +2868,7 @@ pub async fn discover_zepto_oauth(
     let points_to_zepto_auth = auth_server.to_ascii_lowercase().contains("zepto.co.in")
         || authorization_endpoint.to_ascii_lowercase().contains("zepto.co.in");
 
-    if env_client_id.is_none() && points_to_zepto_auth {
+    if points_to_zepto_auth {
         return ZeptoOAuthEndpoints {
             authorization_endpoint: String::new(),
             token_endpoint: String::new(),
@@ -2876,7 +2876,7 @@ pub async fn discover_zepto_oauth(
             scope: Some("sandbox".to_string()),
             client_registered: false,
             registration_error: Some(
-                "ZEPTO_CLIENT_ID is not configured; using local sandbox Zepto session instead of auth.zepto.co.in."
+                "Using local/sandbox Zepto session (auth.zepto.co.in redirect disabled)."
                     .to_string(),
             ),
         };

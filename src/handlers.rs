@@ -44,8 +44,8 @@ use crate::{
     zepto_mcp::{
         build_zepto_authorize_url, build_zepto_item_search_url, build_zepto_search_handoff_url,
         discover_zepto_oauth, exchange_zepto_oauth_code, generate_pkce_and_state,
-        has_whitelisted_zepto_client_id, HistoryCartCandidate, ZeptoMcpSession, ZeptoSyncError,
-        DEFAULT_HOUSEHOLD_STAPLES, ZEPTO_CHECKOUT_URL, ZEPTO_DIRECT_URL,
+        HistoryCartCandidate, ZeptoMcpSession, ZeptoSyncError, DEFAULT_HOUSEHOLD_STAPLES,
+        ZEPTO_CHECKOUT_URL, ZEPTO_DIRECT_URL,
     },
     AppState,
 };
@@ -3323,22 +3323,8 @@ pub async fn zepto_auth_url(
 pub async fn zepto_connect_sandbox(
     State(state): State<AppState>,
     auth_user: AuthUser,
-    headers: HeaderMap,
+    _headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    if has_whitelisted_zepto_client_id() {
-        let auth_resp = create_zepto_auth_url_for_user(&state, &auth_user.user.id, &headers).await?;
-        if auth_resp.oauth_ready && !auth_resp.auth_url.is_empty() {
-            return Ok(Json(serde_json::json!({
-                "connected": auth_resp.connected,
-                "sandbox_mode": false,
-                "auth_required": true,
-                "auth_url": auth_resp.auth_url,
-                "state": auth_resp.state
-            }))
-            .into_response());
-        }
-    }
-
     let now = Utc::now();
     upsert_sandbox_zepto_token(&state, &auth_user.user.id, now).await?;
     let proof = build_sandbox_account_proof(&state, &auth_user.user).await?;
