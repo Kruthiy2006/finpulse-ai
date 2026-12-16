@@ -24,7 +24,8 @@ use crate::{
     llm,
     models::{
         AddSmartCartItemRequest, AddSmartCartItemResponse, ApproveSmartCartRequest,
-        ApproveSmartCartResponse, AuthResponse, AutoBuildCartRequest, BudgetAllocationRow,
+        ApproveSmartCartResponse, AuditLogEntry, AuditTrailQuery, AuditTrailResponse, AuthResponse,
+        AutoBuildCartRequest, BudgetAllocationRow,
         BudgetAllocationView, BudgetResponse, CartModificationLog, CategorySpendSummary,
         CleanDuplicatesResponse, CreateExpenseRequest, DeleteCadenceProfileResponse,
         DeleteExpenseQuery, ExpenseFilterQuery, ExpenseListResponse, FailedCartItemDetail,
@@ -49,6 +50,36 @@ use crate::{
     },
     AppState,
 };
+
+pub(crate) fn new_trace_id() -> String {
+    let raw = Uuid::new_v4().simple().to_string();
+    format!("tr-{}", &raw[..12])
+}
+
+pub(crate) async fn record_audit_log(
+    state: &AppState,
+    user_id: &str,
+    trace_id: Option<&str>,
+    action: &str,
+    details: String,
+) {
+    let tid = trace_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(new_trace_id);
+    let entry = AuditLogEntry {
+        id: Uuid::new_v4().to_string(),
+        trace_id: tid,
+        user_id: user_id.to_string(),
+        action: action.to_string(),
+        details,
+        created_at: Utc::now(),
+    };
+    if let Err(err) = state.db.insert_audit_log(&entry).await {
+        tracing::warn!(user_id = %user_id, action = %action, error = ?err, "Failed to persist audit log");
+    }
+}
 
 fn normalize_email(raw: &str) -> Result<String, AppError> {
     let email = raw.trim().to_lowercase();
@@ -447,6 +478,17 @@ pub async fn create_expense(
     };
 
     state.db.insert_expense(&tx_row).await?;
+    record_audit_log(
+        &state,
+        &tx_row.user_id,
+        None,
+        "transaction_categorization",
+        format!(
+            "Categorized '{}' (₹{:.2}) as '{}'",
+            tx_row.merchant, tx_row.amount, tx_row.category
+        ),
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(tx_row)))
 }
 
@@ -731,6 +773,43 @@ pub async fn import_expenses_csv(
         .collect();
 
     let (imported, duplicate_count) = state.db.import_expenses_dedup(&candidates).await?;
+    let batch_trace_id = new_trace_id();
+    record_audit_log(
+        &state,
+        &auth_user.user.id,
+        Some(&batch_trace_id),
+        "csv_upload",
+        format!(
+            "Uploaded CSV: imported {} transaction(s), skipped {} duplicate(s) and {} non-debit row(s)",
+            imported.len(),
+            duplicate_count,
+            parsed.skipped_non_debit
+        ),
+    )
+    .await;
+    if !imported.is_empty() {
+        let mut by_cat: HashMap<&str, usize> = HashMap::new();
+        for tx in &imported {
+            *by_cat.entry(tx.category.as_str()).or_insert(0) += 1;
+        }
+        let mut cat_parts: Vec<String> = by_cat
+            .into_iter()
+            .map(|(c, n)| format!("{c}: {n}"))
+            .collect();
+        cat_parts.sort();
+        record_audit_log(
+            &state,
+            &auth_user.user.id,
+            Some(&batch_trace_id),
+            "transaction_categorization",
+            format!(
+                "Auto-categorized {} CSV row(s) [{}]",
+                imported.len(),
+                cat_parts.join(", ")
+            ),
+        )
+        .await;
+    }
 
     Ok(Json(ImportCsvResponse {
         imported_count: imported.len(),
@@ -806,6 +885,19 @@ pub async fn get_budget(
     auth_user: AuthUser,
 ) -> Result<Json<BudgetResponse>, AppError> {
     let response = build_budget_response(&state, &auth_user.user.id).await?;
+    record_audit_log(
+        &state,
+        &auth_user.user.id,
+        None,
+        "budget_check",
+        format!(
+            "Updated {} category budget allocation(s); total allocated ₹{:.2}, weekly grocery cap ₹{:.2}",
+            response.allocations.len(),
+            response.total_allocated,
+            response.weekly_grocery_cap
+        ),
+    )
+    .await;
     Ok(Json(response))
 }
 
@@ -979,6 +1071,22 @@ pub async fn get_overview(
     Ok(Json(overview))
 }
 
+pub async fn get_audit_trail(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Query(query): Query<AuditTrailQuery>,
+) -> Result<Json<AuditTrailResponse>, AppError> {
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let logs = state
+        .db
+        .list_audit_logs_for_user(&auth_user.user.id, limit)
+        .await?;
+    Ok(Json(AuditTrailResponse {
+        count: logs.len(),
+        logs,
+    }))
+}
+
 pub async fn update_profile_budget(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -1115,6 +1223,20 @@ pub async fn update_profile_budget(
     let budget = build_budget_response(&state, user_id).await?;
     let overview = build_overview_metrics(&state, user_id).await?;
 
+    record_audit_log(
+        &state,
+        user_id,
+        None,
+        "budget_check",
+        format!(
+            "Updated budget baselines: monthly income ₹{:.2}, weekly grocery cap ₹{:.2}, safe-to-spend ₹{:.2}/day",
+            updated_profile.monthly_income,
+            updated_profile.weekly_grocery_cap,
+            overview.safe_to_spend_today
+        ),
+    )
+    .await;
+
     Ok(Json(ProfileBudgetResponse {
         profile: updated_profile,
         budget,
@@ -1169,6 +1291,19 @@ pub async fn update_budget(
         .await?;
 
     let response = build_budget_response(&state, &auth_user.user.id).await?;
+    record_audit_log(
+        &state,
+        &auth_user.user.id,
+        None,
+        "budget_check",
+        format!(
+            "Updated {} category budget allocation(s); total allocated ₹{:.2}, weekly grocery cap ₹{:.2}",
+            response.allocations.len(),
+            response.total_allocated,
+            response.weekly_grocery_cap
+        ),
+    )
+    .await;
     Ok(Json(response))
 }
 
@@ -1751,6 +1886,26 @@ pub async fn auto_build_smart_cart(
         .db
         .create_smart_cart_order(&order, &items, force_rebuild)
         .await?;
+
+    let status_note = if order.budget_warning {
+        "OVER WEEKLY CAP"
+    } else {
+        "WITHIN WEEKLY CAP"
+    };
+    record_audit_log(
+        &state,
+        user_id,
+        None,
+        "budget_check",
+        format!(
+            "Smart cart auto-build ({} items, ₹{:.2}): projected weekly grocery spend ₹{:.2} vs cap ₹{:.2} ({status_note})",
+            items.len(),
+            order.subtotal,
+            order.projected_week_spend,
+            order.weekly_grocery_cap
+        ),
+    )
+    .await;
 
     let view = build_smart_cart_view(&state, user_id, order, false).await?;
     Ok((StatusCode::CREATED, Json(view)))
@@ -3113,6 +3268,23 @@ pub async fn confirm_smart_cart(
     )
     .await?;
 
+    let cap_status = if cart_view.budget_warning {
+        "WARNING (over cap)"
+    } else {
+        "PASS (within cap)"
+    };
+    record_audit_log(
+        &state,
+        user_id,
+        None,
+        "budget_check",
+        format!(
+            "Order confirm budget validation: ₹{:.2} projected vs ₹{:.2} cap -> {cap_status}",
+            cart_view.projected_week_spend, cart_view.weekly_grocery_cap
+        ),
+    )
+    .await;
+
     Ok(Json(ApproveSmartCartResponse {
         cart: cart_view,
         transaction: tx_row,
@@ -3329,6 +3501,17 @@ pub async fn zepto_connect_sandbox(
     let now = Utc::now();
     upsert_sandbox_zepto_token(&state, &auth_user.user.id, now).await?;
     let proof = build_sandbox_account_proof(&state, &auth_user.user).await?;
+    record_audit_log(
+        &state,
+        &auth_user.user.id,
+        None,
+        "zepto_connect",
+        format!(
+            "Connected local/sandbox Zepto session ({})",
+            proof.city.as_deref().unwrap_or("Bengaluru")
+        ),
+    )
+    .await;
     Ok(Json(proof).into_response())
 }
 
@@ -3547,6 +3730,35 @@ async fn execute_demo_fallback_zepto_sync(
     let verified_cart_count = Some(live_cart.item_count);
     let verified_cart_subtotal = Some(cart_view.subtotal);
     let pushed_items = synced_items.len();
+
+    let trace_id = new_trace_id();
+    let cap_outcome = if cart_view.budget_warning {
+        "WARNING (over cap)"
+    } else {
+        "PASS (within cap)"
+    };
+    record_audit_log(
+        state,
+        user_id,
+        Some(&trace_id),
+        "budget_check",
+        format!(
+            "Weekly grocery budget check on Zepto sync: ₹{:.2} projected vs ₹{:.2} cap -> {cap_outcome}",
+            cart_view.projected_week_spend, cart_view.weekly_grocery_cap
+        ),
+    )
+    .await;
+    record_audit_log(
+        state,
+        user_id,
+        Some(&trace_id),
+        "zepto_cart_sync",
+        format!(
+            "Synced {} item(s) (₹{:.2}) in local/sandbox mode -> Ready for MCP / Zepto Sync",
+            pushed_items, cart_view.subtotal
+        ),
+    )
+    .await;
 
     Ok(Json(SyncZeptoResponse {
         synced: true,
@@ -3837,6 +4049,29 @@ pub async fn sync_smart_cart_to_zepto(
     };
 
     let pushed_items = report.synced_items.len();
+    let trace_id = new_trace_id();
+    record_audit_log(
+        &state,
+        user_id,
+        Some(&trace_id),
+        "budget_check",
+        format!(
+            "Weekly grocery budget check: ₹{:.2} projected vs ₹{:.2} cap",
+            cart_view.projected_week_spend, cart_view.weekly_grocery_cap
+        ),
+    )
+    .await;
+    record_audit_log(
+        &state,
+        user_id,
+        Some(&trace_id),
+        "zepto_cart_sync",
+        format!(
+            "Synced {} item(s) (₹{:.2}) via zepto_mcp",
+            pushed_items, cart_view.subtotal
+        ),
+    )
+    .await;
     Ok(Json(SyncZeptoResponse {
         synced: true,
         sync_mode: "zepto_mcp".to_string(),

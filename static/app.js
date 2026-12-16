@@ -37,6 +37,7 @@ const state = {
   budget: null,
   overview: null,
   recurringBills: null,
+  auditTrail: null,
   expenses: null,
   smartCart: null,
   guidance: null,
@@ -212,6 +213,7 @@ async function refreshAllData() {
     loadSmartCart(),
     loadOverview(),
     loadRecurringBills(),
+    loadAuditTrail(),
     loadGuidanceSummary(),
     loadZeptoAccountProof({ interactive: false })
   ]);
@@ -351,7 +353,31 @@ function renderZeptoAccountProofCard(res) {
       </div>
     `;
 
-  bodyEl.innerHTML = `${addressesHtml}${ordersHtml}`;
+  bodyEl.innerHTML = `
+    ${addressesHtml}
+    ${ordersHtml}
+    <div class="row-gap" style="margin-top:10px;">
+      <a class="btn btn-ghost btn-sm" href="https://www.zeptonow.com" target="_blank" rel="noopener">Open Zepto (zeptonow.com) ↗</a>
+    </div>
+  `;
+}
+
+function openExternalZeptoUrl(url) {
+  const trimmed = String(url || "").trim();
+  if (!trimmed || trimmed === "#" || !/^https?:\/\//i.test(trimmed)) {
+    return;
+  }
+  const parsedOrigin = (() => {
+    try {
+      return new URL(trimmed).origin;
+    } catch {
+      return "";
+    }
+  })();
+  if (!parsedOrigin || parsedOrigin === window.location.origin) {
+    return;
+  }
+  window.open(trimmed, "_blank", "noopener");
 }
 
 async function signInToZepto() {
@@ -369,6 +395,7 @@ async function signInToZepto() {
     renderZeptoAccountProofCard(res);
     const city = (res.city && String(res.city).trim()) || "Bengaluru";
     showToast(`Connected to Zepto (${city})`);
+    await loadAuditTrail();
   } catch (err) {
     showToast(err.message, true);
   } finally {
@@ -409,11 +436,14 @@ async function loadZeptoAccountProof({ interactive = false } = {}) {
         signInBtn.className = "btn btn-secondary btn-sm";
       }
       badgeEl.className = "badge badge-neutral";
-      badgeEl.textContent = "Not Connected";
+      badgeEl.textContent = "Zepto Login Needed";
       bodyEl.innerHTML = `
         <div class="row-between" style="gap:10px;flex-wrap:wrap;">
-          <p class="muted" style="margin:0;">Click <strong>Connect Zepto</strong> to activate a local sandbox session (${escapeHtml(state.profile?.city || "Bengaluru")}), or click <strong>Sync to Zepto</strong>.</p>
-          <button type="button" class="btn btn-secondary btn-sm zepto-inline-signin-btn">Connect Zepto</button>
+          <p class="muted" style="margin:0;">Click <strong>Log in to Zepto</strong> to connect a local sandbox session (${escapeHtml(state.profile?.city || "Bengaluru")}) in-place, or open Zepto directly.</p>
+          <div class="row-gap">
+            <button type="button" class="btn btn-secondary btn-sm zepto-inline-signin-btn">Log in to Zepto</button>
+            <a class="btn btn-ghost btn-sm" href="https://www.zeptonow.com" target="_blank" rel="noopener">Open Zepto ↗</a>
+          </div>
         </div>
       `;
       bodyEl.querySelector(".zepto-inline-signin-btn")?.addEventListener("click", signInToZepto);
@@ -671,6 +701,62 @@ function renderRecurringBills() {
       `;
     })
     .join("");
+}
+
+function formatAuditActionBadge(action) {
+  const map = {
+    csv_upload: { label: "CSV Upload", cls: "badge-neutral" },
+    transaction_categorization: { label: "Categorization", cls: "badge-neutral" },
+    budget_check: { label: "Budget Check", cls: "badge-success" },
+    zepto_cart_sync: { label: "Zepto Cart Sync", cls: "badge-success" },
+    zepto_connect: { label: "Zepto Connect", cls: "badge-success" }
+  };
+  const hit = map[action] || { label: String(action || "Event"), cls: "badge-neutral" };
+  return `<span class="badge ${hit.cls}">${escapeHtml(hit.label)}</span>`;
+}
+
+function renderAuditTrail() {
+  const tbody = document.getElementById("audit-trail-tbody");
+  const badge = document.getElementById("audit-trail-count-badge");
+  if (!tbody) return;
+
+  const logs = Array.isArray(state.auditTrail?.logs) ? state.auditTrail.logs : [];
+  if (badge) {
+    badge.textContent = `${logs.length} event${logs.length === 1 ? "" : "s"}`;
+  }
+  if (logs.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="4" class="muted">No audit events recorded yet. Upload a CSV, check your budget, or sync Zepto to trace live events.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = logs
+    .map((entry) => {
+      const ts = entry.created_at ? new Date(entry.created_at).toLocaleString() : "—";
+      const badgeHtml = formatAuditActionBadge(entry.action);
+      return `
+        <tr>
+          <td style="white-space:nowrap;">${escapeHtml(ts)}</td>
+          <td style="white-space:nowrap;">${badgeHtml}</td>
+          <td style="white-space:nowrap;"><code>${escapeHtml(entry.trace_id)}</code></td>
+          <td>${escapeHtml(entry.details)}</td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+async function loadAuditTrail({ interactive = false } = {}) {
+  try {
+    state.auditTrail = await api("/api/audit-trail?limit=50");
+    renderAuditTrail();
+    if (interactive) {
+      showToast(`Loaded ${state.auditTrail?.count ?? 0} audit log event(s)`);
+    }
+  } catch (err) {
+    if (interactive) {
+      showToast(err.message, true);
+    }
+  }
 }
 
 async function loadGuidanceSummary() {
@@ -1390,7 +1476,7 @@ async function patchCartItem(itemId, body) {
     });
     state.smartCart = res.cart;
     renderSmartCart();
-    await Promise.all([loadOverview(), loadGuidanceSummary()]);
+    await Promise.all([loadOverview(), loadGuidanceSummary(), loadAuditTrail()]);
     renderKpis();
     showToast("Cart updated and synced");
   } catch (err) {
@@ -1405,7 +1491,7 @@ async function deleteCartItem(itemId) {
     });
     state.smartCart = res.cart;
     renderSmartCart();
-    await Promise.all([loadOverview(), loadGuidanceSummary()]);
+    await Promise.all([loadOverview(), loadGuidanceSummary(), loadAuditTrail()]);
     renderKpis();
     showToast("Item removed from cart and synced");
   } catch (err) {
@@ -1657,7 +1743,7 @@ async function handleAutoBuildCart() {
       body: JSON.stringify({})
     });
     renderSmartCart();
-    await Promise.all([loadOverview(), loadGuidanceSummary()]);
+    await Promise.all([loadOverview(), loadGuidanceSummary(), loadAuditTrail()]);
     renderKpis();
     const src = state.smartCart?.catalog_source || state.smartCart?.source || "local_fallback";
     showToast(`Zepto smart cart auto-built (${src})`);
@@ -2186,7 +2272,7 @@ async function generateZeptoCheckoutLink(confirmOrder = false) {
       `;
       resultEl.classList.remove("hidden");
       showToast("Opening Zepto (https://www.zeptonow.com)...");
-      window.open(handoffUrl, "_blank", "noopener");
+      openExternalZeptoUrl(handoffUrl);
       return;
     }
 
@@ -2326,7 +2412,7 @@ async function generateZeptoCheckoutLink(confirmOrder = false) {
     const openTarget = res.web_payment_url || res.payment_url || res.upi_intent_url;
     if (openTarget) {
       showToast("Opening manual Zepto payment link...");
-      window.open(openTarget, "_blank", "noopener");
+      openExternalZeptoUrl(openTarget);
     }
   } catch (err) {
     if (err.status === 401 && err.data?.auth_required) {
@@ -2340,7 +2426,7 @@ async function generateZeptoCheckoutLink(confirmOrder = false) {
           </div>
         `;
         resultEl.classList.remove("hidden");
-        window.open(handoffUrl, "_blank", "noopener");
+        openExternalZeptoUrl(handoffUrl);
         return;
       }
       if (err.data?.auth_url) {
@@ -2551,6 +2637,9 @@ function wireEvents() {
     showToast(`Exported ${rows.length} filtered transaction(s)`);
   });
   document.getElementById("refresh-expenses-btn").addEventListener("click", loadExpenses);
+  document
+    .getElementById("refresh-audit-logs-btn")
+    ?.addEventListener("click", () => loadAuditTrail({ interactive: true }));
   document.getElementById("sim-zepto-cap-slider")?.addEventListener("input", renderWhatIfSimulator);
   document.getElementById("sim-dining-cut-slider")?.addEventListener("input", renderWhatIfSimulator);
 

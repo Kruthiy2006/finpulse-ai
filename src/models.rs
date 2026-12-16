@@ -770,3 +770,24 @@ pub struct SyncZeptoResponse {
     pub cart: SmartCartView,
     pub transaction: Option<Transaction>,
 }
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct AuditLogEntry {
+    pub id: String,
+    pub trace_id: String,
+    pub user_id: String,
+    pub action: String,
+    pub details: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct AuditTrailQuery {
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AuditTrailResponse {
+    pub count: usize,
+    pub logs: Vec<AuditLogEntry>,
+}

@@ -126,6 +126,7 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::get_budget).put(handlers::update_budget),
         )
         .route("/api/overview", get(handlers::get_overview))
+        .route("/api/audit-trail", get(handlers::get_audit_trail))
         .route("/api/smart-cart", get(handlers::get_smart_cart))
         .route(
             "/api/smart-cart/auto-build",

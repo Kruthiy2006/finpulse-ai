@@ -10,9 +10,9 @@ use sqlx::{
 use crate::{
     error::AppError,
     models::{
-        BudgetAllocationRow, CartModificationLog, CategorySpendRow, MerchantSpendRow, Profile,
-        SkuCadenceProfile, SmartCartItem, SmartCartOrder, Transaction, UserPublic, UserRow,
-        ZeptoOAuthStateRow, ZeptoOAuthTokenRow,
+        AuditLogEntry, BudgetAllocationRow, CartModificationLog, CategorySpendRow,
+        MerchantSpendRow, Profile, SkuCadenceProfile, SmartCartItem, SmartCartOrder, Transaction,
+        UserPublic, UserRow, ZeptoOAuthStateRow, ZeptoOAuthTokenRow,
     },
 };
 
@@ -1987,6 +1987,45 @@ impl DbPool {
             .execute(pool)
             .await?;
             Ok(())
+        })
+    }
+
+    pub async fn insert_audit_log(&self, entry: &AuditLogEntry) -> Result<(), AppError> {
+        with_pool!(self, pool => {
+            sqlx::query(
+                "INSERT INTO audit_logs (id, trace_id, user_id, action, details, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(&entry.id)
+            .bind(&entry.trace_id)
+            .bind(&entry.user_id)
+            .bind(&entry.action)
+            .bind(&entry.details)
+            .bind(entry.created_at)
+            .execute(pool)
+            .await?;
+            Ok(())
+        })
+    }
+
+    pub async fn list_audit_logs_for_user(
+        &self,
+        user_id: &str,
+        limit: i64,
+    ) -> Result<Vec<AuditLogEntry>, AppError> {
+        with_pool!(self, pool => {
+            let rows = sqlx::query_as::<_, AuditLogEntry>(
+                "SELECT id, trace_id, user_id, action, details, created_at
+                 FROM audit_logs
+                 WHERE user_id = $1
+                 ORDER BY created_at DESC
+                 LIMIT $2",
+            )
+            .bind(user_id)
+            .bind(limit)
+            .fetch_all(pool)
+            .await?;
+            Ok(rows)
         })
     }
 }

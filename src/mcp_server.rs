@@ -10,7 +10,10 @@ use serde_json::{json, Value};
 
 use crate::{
     error::AppError,
-    handlers::{current_week_bounds_utc, effective_weekly_grocery_cap, evaluate_weekly_budget},
+    handlers::{
+        current_week_bounds_utc, effective_weekly_grocery_cap, evaluate_weekly_budget,
+        record_audit_log,
+    },
     models::UserPublic,
     AppState,
 };
@@ -228,6 +231,20 @@ async fn call_get_budget_approved_cart(state: &AppState, id: Value, args: &Value
         })
         .collect();
 
+    record_audit_log(
+        state,
+        &user.id,
+        None,
+        "budget_check",
+        format!(
+            "MCP get_budget_approved_cart checked {} item(s) totaling ₹{:.2} vs weekly cap ₹{:.2} (within_budget={within_budget})",
+            active_items.len(),
+            estimated_total,
+            weekly_cap
+        ),
+    )
+    .await;
+
     tool_success(
         id,
         json!({
@@ -314,6 +331,18 @@ async fn call_mark_cart_synced(state: &AppState, id: Value, args: &Value) -> Res
         Ok(None) => return tool_error(id, "Failed to update smart cart order status."),
         Err(err) => return rpc_err(id, -32603, &format!("Database error: {err:?}")),
     };
+
+    record_audit_log(
+        state,
+        &target_user.id,
+        None,
+        "zepto_cart_sync",
+        format!(
+            "MCP mark_cart_synced updated order {} (₹{:.2}) to status='synced_via_mcp'",
+            updated.id, updated.subtotal
+        ),
+    )
+    .await;
 
     tool_success(
         id,

@@ -1,4 +1,4 @@
-const CACHE_NAME = "finpulse-ai-shell-v3";
+const CACHE_NAME = "finpulse-ai-shell-v5";
 const SHELL_ASSETS = [
   "/",
   "/static/styles.css",

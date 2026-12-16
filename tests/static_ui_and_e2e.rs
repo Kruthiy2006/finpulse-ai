@@ -104,6 +104,9 @@ async fn static_assets_and_health_routes_served() {
     assert!(html.contains("cart-sync-zepto-btn"));
     assert!(html.contains("open-zepto-cart-link"));
     assert!(html.contains("zepto-sync-result"));
+    assert!(html.contains("overview-audit-card"));
+    assert!(html.contains("audit-trail-tbody"));
+    assert!(html.contains("refresh-audit-logs-btn"));
 
     let manifest = send_req(&app, "GET", "/static/manifest.json", None, None).await;
     assert_eq!(manifest.status(), StatusCode::OK);
@@ -250,4 +253,38 @@ Date,Narration,Ref No,Debit,Credit
     assert_eq!(ask_body["snapshot"]["monthly_income"], 95000.0);
     assert_eq!(ask_body["snapshot"]["past_cart_brand_swaps"], 1);
     assert!(ask_body["total_potential_monthly_savings"].as_f64().unwrap() > 0.0);
+
+    // 7. Data Traceability & Audit Trail logs CSV upload, categorization, budget check, and Zepto sync
+    let _ = send_req(
+        &app,
+        "POST",
+        "/api/smart-cart/items",
+        Some(json!({ "item_name": "Amul Curd", "quantity": 1, "unit_price": 45.0 })),
+        Some(&cookie),
+    )
+    .await;
+    let _ = send_req(
+        &app,
+        "POST",
+        "/api/smart-cart/sync-to-zepto",
+        Some(json!({})),
+        Some(&cookie),
+    )
+    .await;
+
+    let audit_resp = send_req(&app, "GET", "/api/audit-trail", None, Some(&cookie)).await;
+    assert_eq!(audit_resp.status(), StatusCode::OK);
+    let audit_body = json_body(audit_resp).await;
+    let logs = audit_body["logs"].as_array().unwrap();
+    let actions: Vec<&str> = logs.iter().filter_map(|l| l["action"].as_str()).collect();
+    assert!(actions.contains(&"csv_upload"));
+    assert!(actions.contains(&"transaction_categorization"));
+    assert!(actions.contains(&"budget_check"));
+    assert!(actions.contains(&"zepto_cart_sync"));
+    // Ordered newest first (created_at DESC)
+    assert_eq!(logs[0]["action"], "zepto_cart_sync");
+
+    // Unauthenticated access to /api/audit-trail is rejected
+    let unauth_audit = send_req(&app, "GET", "/api/audit-trail", None, None).await;
+    assert_eq!(unauth_audit.status(), StatusCode::UNAUTHORIZED);
 }

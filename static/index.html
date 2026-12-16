@@ -280,6 +280,36 @@
           </div>
           <div id="overview-recurring-list" class="recurring-grid"></div>
         </article>
+
+        <article id="overview-audit-card" class="card" style="margin-top: 18px;">
+          <div class="card-header">
+            <div>
+              <h2>Data Traceability &amp; Audit Log</h2>
+              <p class="muted">Live per-user trace log of CSV imports, transaction categorization, weekly budget checks, and Zepto / MCP cart syncs.</p>
+            </div>
+            <div class="row-gap">
+              <span id="audit-trail-count-badge" class="badge badge-neutral">0 events</span>
+              <button id="refresh-audit-logs-btn" class="btn btn-secondary btn-sm" type="button">Refresh Logs</button>
+            </div>
+          </div>
+          <div id="audit-trail-wrap" class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Timestamp</th>
+                  <th>Action</th>
+                  <th>Trace ID</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody id="audit-trail-tbody">
+                <tr>
+                  <td colspan="4" class="muted">No audit events recorded yet.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
       </section>
 
       <!-- Expenses & CSV Panel -->
@@ -445,7 +475,7 @@
 
           <div id="zepto-auth-prompt" class="notice hidden">
             <span id="zepto-auth-reason">Connect a local/sandbox Zepto session to sync your cart. </span>
-            <button id="zepto-auth-link" type="button" class="btn btn-secondary btn-sm">Connect Zepto</button>
+            <button id="zepto-auth-link" type="button" class="btn btn-secondary btn-sm">Log in to Zepto</button>
             <button id="zepto-demo-fallback-btn" type="button" class="btn btn-secondary btn-sm" style="margin-left:10px;">Use Demo / Sandbox Sync</button>
           </div>
 
