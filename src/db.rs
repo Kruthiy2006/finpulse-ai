@@ -8,11 +8,12 @@ use sqlx::{
 };
 
 use crate::{
+    auth::hash_password,
     error::AppError,
     models::{
         AuditLogEntry, BudgetAllocationRow, CartModificationLog, CategorySpendRow,
         MerchantSpendRow, Profile, SkuCadenceProfile, SmartCartItem, SmartCartOrder, Transaction,
-        UserPublic, UserRow, ZeptoOAuthStateRow, ZeptoOAuthTokenRow,
+        UserPublic, UserRow, ZeptoOAuthStateRow, ZeptoOAuthTokenRow, DEFAULT_ZEPTO_DEVICE_ID,
     },
 };
 
@@ -67,12 +68,112 @@ impl DbPool {
         }
     }
 
-    /// Runs embedded migrations for the active database backend.
+    /// Runs embedded migrations for the active database backend and seeds demo data.
     pub async fn migrate(&self) -> Result<(), sqlx::migrate::MigrateError> {
         match self {
-            Self::Sqlite(pool) => sqlx::migrate!("./migrations/sqlite").run(pool).await,
-            Self::Postgres(pool) => sqlx::migrate!("./migrations/postgres").run(pool).await,
+            Self::Sqlite(pool) => sqlx::migrate!("./migrations/sqlite").run(pool).await?,
+            Self::Postgres(pool) => sqlx::migrate!("./migrations/postgres").run(pool).await?,
         }
+        if let Err(err) = self.seed_demo_account().await {
+            tracing::warn!(error = ?err, "Failed to auto-seed permanent demo account");
+        }
+        Ok(())
+    }
+
+    async fn seed_demo_account(&self) -> Result<(), AppError> {
+        const DEMO_EMAIL: &str = "shree@finpulse.ai";
+        const DEMO_USERNAME: &str = "shree";
+        const DEMO_PASSWORD: &str = "shree123";
+        const DEMO_ID: &str = "00000000-0000-4000-8000-000000000001";
+
+        let now = Utc::now();
+        let existing_id: Option<String> = with_pool!(self, pool => {
+            sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+                .bind(DEMO_EMAIL)
+                .fetch_optional(pool)
+                .await?
+        });
+
+        let user_id = if let Some(id) = existing_id {
+            id
+        } else {
+            let password_hash = hash_password(DEMO_PASSWORD.to_string()).await?;
+            match self {
+                Self::Sqlite(pool) => {
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO users (id, email, password_hash, created_at)
+                         VALUES ($1, $2, $3, $4)",
+                    )
+                    .bind(DEMO_ID)
+                    .bind(DEMO_EMAIL)
+                    .bind(&password_hash)
+                    .bind(now)
+                    .execute(pool)
+                    .await?;
+                }
+                Self::Postgres(pool) => {
+                    sqlx::query(
+                        "INSERT INTO users (id, email, password_hash, created_at)
+                         VALUES ($1, $2, $3, $4)
+                         ON CONFLICT (email) DO NOTHING",
+                    )
+                    .bind(DEMO_ID)
+                    .bind(DEMO_EMAIL)
+                    .bind(&password_hash)
+                    .bind(now)
+                    .execute(pool)
+                    .await?;
+                }
+            }
+            with_pool!(self, pool => {
+                sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE email = $1")
+                    .bind(DEMO_EMAIL)
+                    .fetch_one(pool)
+                    .await?
+            })
+        };
+
+        match self {
+            Self::Sqlite(pool) => {
+                sqlx::query(
+                    "INSERT OR IGNORE INTO profiles (
+                         user_id, name, email, city, monthly_income, weekly_grocery_cap, zepto_device_id, updated_at
+                     )
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                )
+                .bind(&user_id)
+                .bind(DEMO_USERNAME)
+                .bind(DEMO_EMAIL)
+                .bind("Bengaluru")
+                .bind(90_000.0_f64)
+                .bind(3_000.0_f64)
+                .bind(DEFAULT_ZEPTO_DEVICE_ID)
+                .bind(now)
+                .execute(pool)
+                .await?;
+            }
+            Self::Postgres(pool) => {
+                sqlx::query(
+                    "INSERT INTO profiles (
+                         user_id, name, email, city, monthly_income, weekly_grocery_cap, zepto_device_id, updated_at
+                     )
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                     ON CONFLICT (user_id) DO NOTHING",
+                )
+                .bind(&user_id)
+                .bind(DEMO_USERNAME)
+                .bind(DEMO_EMAIL)
+                .bind("Bengaluru")
+                .bind(90_000.0_f64)
+                .bind(3_000.0_f64)
+                .bind(DEFAULT_ZEPTO_DEVICE_ID)
+                .bind(now)
+                .execute(pool)
+                .await?;
+            }
+        }
+
+        Ok(())
     }
 
     pub async fn create_user_with_profile(

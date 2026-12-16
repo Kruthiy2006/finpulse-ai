@@ -380,8 +380,12 @@ function openExternalZeptoUrl(url) {
   window.open(trimmed, "_blank", "noopener");
 }
 
-async function signInToZepto() {
+async function signInToZepto(e) {
+  if (e && typeof e.preventDefault === "function") {
+    e.preventDefault();
+  }
   clearAllToasts();
+  const wasConnected = Boolean(state.zeptoAccountProof?.connected);
   const btn = document.getElementById("zepto-signin-btn");
   if (btn) btn.disabled = true;
   try {
@@ -395,6 +399,9 @@ async function signInToZepto() {
     renderZeptoAccountProofCard(res);
     const city = (res.city && String(res.city).trim()) || "Bengaluru";
     showToast(`Connected to Zepto (${city})`);
+    if (!wasConnected) {
+      openExternalZeptoUrl("https://www.zeptonow.com");
+    }
     await loadAuditTrail();
   } catch (err) {
     showToast(err.message, true);
@@ -441,12 +448,15 @@ async function loadZeptoAccountProof({ interactive = false } = {}) {
         <div class="row-between" style="gap:10px;flex-wrap:wrap;">
           <p class="muted" style="margin:0;">Click <strong>Log in to Zepto</strong> to connect a local sandbox session (${escapeHtml(state.profile?.city || "Bengaluru")}) in-place, or open Zepto directly.</p>
           <div class="row-gap">
-            <button type="button" class="btn btn-secondary btn-sm zepto-inline-signin-btn">Log in to Zepto</button>
+            <a id="zepto-login-link" href="javascript:void(0)" class="btn btn-secondary btn-sm zepto-inline-signin-btn">Log in to Zepto</a>
             <a class="btn btn-ghost btn-sm" href="https://www.zeptonow.com" target="_blank" rel="noopener">Open Zepto ↗</a>
           </div>
         </div>
       `;
-      bodyEl.querySelector(".zepto-inline-signin-btn")?.addEventListener("click", signInToZepto);
+      const inlineLoginEl = bodyEl.querySelector("#zepto-login-link");
+      if (inlineLoginEl) {
+        inlineLoginEl.onclick = signInToZepto;
+      }
       if (interactive) {
         await signInToZepto();
       }
@@ -2686,11 +2696,12 @@ function wireEvents() {
   });
 
   document.getElementById("cart-sync-zepto-btn").addEventListener("click", () => syncToZeptoAndPay());
-  document.getElementById("zepto-signin-btn")?.addEventListener("click", signInToZepto);
-  document.getElementById("zepto-auth-link")?.addEventListener("click", (e) => {
-    e.preventDefault();
-    signInToZepto();
-  });
+  const zeptoSigninBtn = document.getElementById("zepto-signin-btn");
+  if (zeptoSigninBtn) zeptoSigninBtn.onclick = signInToZepto;
+  const zeptoLoginLink = document.getElementById("zepto-login-link");
+  if (zeptoLoginLink) zeptoLoginLink.onclick = signInToZepto;
+  const zeptoAuthLink = document.getElementById("zepto-auth-link");
+  if (zeptoAuthLink) zeptoAuthLink.onclick = signInToZepto;
   document
     .getElementById("zepto-demo-fallback-btn")
     ?.addEventListener("click", () => syncToZeptoAndPay({ allowFallback: true }));
