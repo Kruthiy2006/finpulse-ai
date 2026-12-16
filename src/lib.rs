@@ -4,6 +4,7 @@ pub mod db;
 pub mod error;
 pub mod handlers;
 pub mod llm;
+pub mod mcp_server;
 pub mod models;
 pub mod zepto_mcp;
 
@@ -170,6 +171,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/zepto/connect", post(handlers::zepto_connect_sandbox))
         .route("/api/zepto/callback", get(handlers::zepto_oauth_callback))
         .route("/callback", get(handlers::zepto_oauth_callback))
+        .route("/mcp", post(mcp_server::handle_mcp_request))
         .route("/api/guidance/ask", post(handlers::guidance_ask))
         .route("/api/guidance/summary", get(handlers::guidance_summary))
         .route(

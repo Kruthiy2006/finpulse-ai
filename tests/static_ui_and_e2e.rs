@@ -139,7 +139,7 @@ async fn static_assets_and_health_routes_served() {
         .contains("application/javascript"));
     let js_text = text_body(js).await;
     assert!(js_text.contains("/api/smart-cart/auto-build"));
-    assert!(js_text.contains("/api/guidance/ask"));
+    assert!(js_text.contains("/api/money-guidance/chat"));
 }
 
 #[tokio::test]

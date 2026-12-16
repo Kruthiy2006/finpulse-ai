@@ -469,7 +469,7 @@ async fn smart_cart_weekly_budget_warning_modifications_learning_and_approve() {
     assert_eq!(expenses_body["count"], 2);
     assert_eq!(expenses_body["total_amount"], 400.0); // 250 + 150
 
-    // Re-approving or patching approved cart -> 409 Conflict
+    // Re-approving approved cart -> 409 Conflict; patching remains editable (Always-Editable Cart)
     let reapprove =
         send_req(&app, "POST", "/api/smart-cart/approve", None, Some(&cookie)).await;
     assert_eq!(reapprove.status(), StatusCode::CONFLICT);
@@ -477,11 +477,11 @@ async fn smart_cart_weekly_budget_warning_modifications_learning_and_approve() {
         &app,
         "PATCH",
         &format!("/api/smart-cart/items/{milk_id}"),
-        Some(json!({ "quantity": 5 })),
+        Some(json!({ "quantity": 3 })),
         Some(&cookie),
     )
     .await;
-    assert_eq!(patch_approved.status(), StatusCode::CONFLICT);
+    assert_eq!(patch_approved.status(), StatusCode::OK);
 
     // 4. Rebuilding with lookahead shows learned preferences (Nandini qty 3, price 50)
     let rebuild_now = send_req(
@@ -993,7 +993,6 @@ async fn smart_cart_add_item_updates_cadence_and_zepto_oauth_sync() {
     assert_eq!(sync_body["failed_items"].as_array().unwrap().len(), 0);
     assert_eq!(sync_body["synced_items"][0]["zepto_product_id"], "prod-paneer-1");
     assert_eq!(sync_body["synced_items"][0]["zepto_variant_id"], "var-paneer-200g");
-    assert_eq!(sync_body["checkout_url"], "https://www.zeptonow.com/pay/order-999");
     assert_eq!(sync_body["cart"]["status"], "approved");
     assert_eq!(sync_body["transaction"]["source"], "zepto_sync");
     assert_eq!(sync_body["transaction"]["amount"], 420.0);
@@ -1010,11 +1009,10 @@ async fn smart_cart_add_item_updates_cadence_and_zepto_oauth_sync() {
             "list_saved_addresses",
             "select_saved_address",
             "search_products",
-            "update_cart",
             "search_products",
             "update_cart",
+            "update_cart",
             "view_cart",
-            "create_online_payment_order"
         ]
     );
 
@@ -1040,6 +1038,19 @@ async fn smart_cart_add_item_updates_cadence_and_zepto_oauth_sync() {
     let auths = mock_state.auth_headers.lock().await;
     assert!(auths.iter().all(|h| h == "Bearer zpt-oauth-token-xyz"));
     drop(auths);
+
+    // 4b. Explicit checkout link call invokes create_online_payment_order
+    let checkout_resp = send_req(
+        &app,
+        "POST",
+        "/api/smart-cart/zepto-checkout-link",
+        Some(json!({ "confirm_order": true })),
+        Some(&cookie_a),
+    )
+    .await;
+    assert_eq!(checkout_resp.status(), StatusCode::OK);
+    let checkout_body = json_body(checkout_resp).await;
+    assert_eq!(checkout_body["payment_url"], "https://www.zeptonow.com/pay/order-999");
 
     // 5. Re-syncing an already-approved cart succeeds and does NOT create duplicate transactions
     let resync_approved = send_req(
@@ -1731,4 +1742,205 @@ async fn zepto_sandbox_connect_never_redirects_to_auth_zepto_without_client_id()
     assert_eq!(sync_body["cart"]["subtotal"], 100.0);
     assert_eq!(sync_body["cart"]["budget_warning"], false);
     assert_eq!(sync_body["checkout_url"], "https://www.zeptonow.com");
+}
+
+#[tokio::test]
+async fn finpulse_mcp_server_exposes_cart_tools_and_updates_synced_via_mcp() {
+    let app = setup_app_with_mcp("disabled").await;
+
+    // 1. CORS preflight on /mcp works for *.vercel.app and localhost
+    let vercel_origin = "https://finpulse-ai-static-demo.vercel.app";
+    let preflight = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/mcp")
+                .header(header::ORIGIN, vercel_origin)
+                .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "content-type")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        preflight
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some(vercel_origin)
+    );
+
+    // 2. initialize -> notifications/initialized -> tools/list
+    let init_resp = send_req(
+        &app,
+        "POST",
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": { "name": "test-host", "version": "1.0.0" }
+            }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(init_resp.status(), StatusCode::OK);
+    let init_body = json_body(init_resp).await;
+    assert_eq!(init_body["result"]["serverInfo"]["name"], "finpulse-ai-mcp");
+
+    let notif_resp = send_req(
+        &app,
+        "POST",
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+            "params": {}
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(notif_resp.status(), StatusCode::ACCEPTED);
+
+    let list_resp = send_req(
+        &app,
+        "POST",
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_body = json_body(list_resp).await;
+    let tools = list_body["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(tool_names.contains(&"get_budget_approved_cart"));
+    assert!(tool_names.contains(&"mark_cart_synced"));
+
+    // 3. Seed user A + user B carts
+    let cookie_a = register_user(&app, "mcp_user_a@example.com", 1000.0).await;
+    let _ = send_req(
+        &app,
+        "POST",
+        "/api/smart-cart/items",
+        Some(json!({
+            "item_name": "Organic Eggs",
+            "brand": "Happy Hens",
+            "quantity": 2,
+            "unit_price": 120.0
+        })),
+        Some(&cookie_a),
+    )
+    .await;
+
+    let cookie_b = register_user(&app, "mcp_user_b@example.com", 500.0).await;
+    let _ = send_req(
+        &app,
+        "POST",
+        "/api/smart-cart/items",
+        Some(json!({
+            "item_name": "Olive Oil",
+            "brand": "Borges",
+            "quantity": 1,
+            "unit_price": 650.0
+        })),
+        Some(&cookie_b),
+    )
+    .await;
+
+    // 4. get_budget_approved_cart without user_email defaults to most recent active user (user B)
+    let default_cart_resp = send_req(
+        &app,
+        "POST",
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "get_budget_approved_cart",
+                "arguments": {}
+            }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(default_cart_resp.status(), StatusCode::OK);
+    let default_cart_body = json_body(default_cart_resp).await;
+    let sc_b = &default_cart_body["result"]["structuredContent"];
+    assert_eq!(sc_b["user_email"], "mcp_user_b@example.com");
+    assert_eq!(sc_b["estimated_total"], 650.0);
+    assert_eq!(sc_b["within_budget"], false);
+    assert_eq!(sc_b["budget_warning"], true);
+    assert_eq!(sc_b["remaining_weekly_budget"], -150.0);
+
+    // 5. get_budget_approved_cart with explicit user_email resolves user A cleanly
+    let a_cart_resp = send_req(
+        &app,
+        "POST",
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "get_budget_approved_cart",
+                "arguments": { "user_email": "mcp_user_a@example.com" }
+            }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(a_cart_resp.status(), StatusCode::OK);
+    let a_cart_body = json_body(a_cart_resp).await;
+    let sc_a = &a_cart_body["result"]["structuredContent"];
+    assert_eq!(sc_a["user_email"], "mcp_user_a@example.com");
+    assert_eq!(sc_a["estimated_total"], 240.0);
+    assert_eq!(sc_a["weekly_grocery_cap"], 1000.0);
+    assert_eq!(sc_a["remaining_weekly_budget"], 760.0);
+    assert_eq!(sc_a["within_budget"], true);
+    assert_eq!(sc_a["items"][0]["item_name"], "Organic Eggs");
+    assert_eq!(sc_a["items"][0]["quantity"], 2);
+    let order_a_id = sc_a["order_id"].as_str().unwrap().to_string();
+
+    // 6. mark_cart_synced with order_id updates smart_cart_orders.status to synced_via_mcp
+    let mark_resp = send_req(
+        &app,
+        "POST",
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "mark_cart_synced",
+                "arguments": { "order_id": order_a_id }
+            }
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(mark_resp.status(), StatusCode::OK);
+    let mark_body = json_body(mark_resp).await;
+    assert_eq!(mark_body["result"]["structuredContent"]["status"], "synced_via_mcp");
+    assert_eq!(
+        mark_body["result"]["structuredContent"]["order_id"],
+        order_a_id
+    );
+
+    // Verify GET /api/smart-cart reflects status = synced_via_mcp
+    let fetched_a = json_body(send_req(&app, "GET", "/api/smart-cart", None, Some(&cookie_a)).await).await;
+    assert_eq!(fetched_a["status"], "synced_via_mcp");
 }

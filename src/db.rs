@@ -117,6 +117,60 @@ impl DbPool {
         })
     }
 
+    pub async fn get_user_by_id(&self, user_id: &str) -> Result<Option<UserPublic>, AppError> {
+        with_pool!(self, pool => {
+            let user = sqlx::query_as::<_, UserPublic>(
+                "SELECT id, email, created_at
+                 FROM users
+                 WHERE id = $1",
+            )
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+            Ok(user)
+        })
+    }
+
+    pub async fn get_most_recent_active_user(&self) -> Result<Option<UserPublic>, AppError> {
+        with_pool!(self, pool => {
+            let from_cart = sqlx::query_as::<_, UserPublic>(
+                "SELECT u.id, u.email, u.created_at
+                 FROM smart_cart_orders o
+                 INNER JOIN users u ON u.id = o.user_id
+                 ORDER BY o.updated_at DESC
+                 LIMIT 1",
+            )
+            .fetch_optional(pool)
+            .await?;
+            if from_cart.is_some() {
+                return Ok(from_cart);
+            }
+
+            let from_session = sqlx::query_as::<_, UserPublic>(
+                "SELECT u.id, u.email, u.created_at
+                 FROM sessions s
+                 INNER JOIN users u ON u.id = s.user_id
+                 ORDER BY s.created_at DESC
+                 LIMIT 1",
+            )
+            .fetch_optional(pool)
+            .await?;
+            if from_session.is_some() {
+                return Ok(from_session);
+            }
+
+            let from_users = sqlx::query_as::<_, UserPublic>(
+                "SELECT id, email, created_at
+                 FROM users
+                 ORDER BY created_at DESC
+                 LIMIT 1",
+            )
+            .fetch_optional(pool)
+            .await?;
+            Ok(from_users)
+        })
+    }
+
     pub async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRow>, AppError> {
         with_pool!(self, pool => {
             let user = sqlx::query_as::<_, UserRow>(
@@ -848,6 +902,62 @@ impl DbPool {
         })
     }
 
+    pub async fn get_smart_cart_by_id(
+        &self,
+        order_id: &str,
+    ) -> Result<Option<SmartCartOrder>, AppError> {
+        with_pool!(self, pool => {
+            let order = sqlx::query_as::<_, SmartCartOrder>(
+                "SELECT id, user_id, status, source, currency, subtotal,
+                        weekly_grocery_cap, spent_this_week, projected_week_spend,
+                        budget_warning, warning_message, transaction_id,
+                        approved_at, created_at, updated_at
+                 FROM smart_cart_orders
+                 WHERE id = $1",
+            )
+            .bind(order_id)
+            .fetch_optional(pool)
+            .await?;
+            Ok(order)
+        })
+    }
+
+    pub async fn mark_smart_cart_synced_mcp(
+        &self,
+        user_id: &str,
+        order_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<SmartCartOrder>, AppError> {
+        with_pool!(self, pool => {
+            sqlx::query(
+                "UPDATE smart_cart_orders
+                 SET status = 'synced_via_mcp',
+                     approved_at = COALESCE(approved_at, $1),
+                     updated_at = $1
+                 WHERE id = $2 AND user_id = $3",
+            )
+            .bind(now)
+            .bind(order_id)
+            .bind(user_id)
+            .execute(pool)
+            .await?;
+
+            let updated = sqlx::query_as::<_, SmartCartOrder>(
+                "SELECT id, user_id, status, source, currency, subtotal,
+                        weekly_grocery_cap, spent_this_week, projected_week_spend,
+                        budget_warning, warning_message, transaction_id,
+                        approved_at, created_at, updated_at
+                 FROM smart_cart_orders
+                 WHERE id = $1 AND user_id = $2",
+            )
+            .bind(order_id)
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+            Ok(updated)
+        })
+    }
+
     pub async fn get_smart_cart_for_user(
         &self,
         user_id: &str,
@@ -1373,7 +1483,7 @@ impl DbPool {
                      transaction_id = $8,
                      approved_at = $9,
                      updated_at = $10
-                 WHERE id = $11 AND user_id = $12 AND status IN ('draft', 'approved', 'synced')",
+                 WHERE id = $11 AND user_id = $12 AND status IN ('draft', 'approved', 'synced', 'synced_via_mcp')",
             )
             .bind(&order.status)
             .bind(order.subtotal)

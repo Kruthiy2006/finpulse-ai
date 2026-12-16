@@ -967,15 +967,17 @@ function renderKpis() {
 
   if (state.smartCart) {
     const activeCount = state.smartCart.items.filter((i) => !i.is_removed).length;
-    const statusLabel = state.smartCart.status === "synced"
-      ? "Synced"
-      : (state.smartCart.status === "approved" ? "Approved" : state.smartCart.status.toUpperCase());
+    const statusLabel = state.smartCart.status === "synced_via_mcp"
+      ? "Synced via MCP"
+      : (state.smartCart.status === "synced"
+        ? "Ready for MCP / Zepto Sync"
+        : (state.smartCart.status === "approved" ? "Approved" : state.smartCart.status.toUpperCase()));
     document.getElementById("kpi-cart-total").textContent = fmtInr(state.smartCart.subtotal);
     document.getElementById("kpi-cart-status").textContent =
       `${statusLabel} · ${activeCount} items`;
     if (cartBadge) {
       cartBadge.textContent = `${statusLabel} · ${activeCount}`;
-      cartBadge.className = `badge ${(state.smartCart.status === "approved" || state.smartCart.status === "synced") ? "badge-success" : "badge-neutral"}`;
+      cartBadge.className = `badge ${(state.smartCart.status === "approved" || state.smartCart.status === "synced" || state.smartCart.status === "synced_via_mcp") ? "badge-success" : "badge-neutral"}`;
     }
   } else {
     document.getElementById("kpi-cart-total").textContent = fmtInr(0);
@@ -1192,16 +1194,22 @@ function renderSmartCart() {
     return;
   }
 
-  const statusLabel = cart.status === "synced"
-    ? "Synced"
-    : (cart.status === "approved" ? "Approved" : (cart.status === "draft" ? "Draft" : cart.status));
+  const statusLabel = cart.status === "synced_via_mcp"
+    ? "Synced via MCP"
+    : (cart.status === "synced"
+      ? "Ready for MCP / Zepto Sync"
+      : (cart.status === "approved" ? "Approved" : (cart.status === "draft" ? "Draft" : cart.status)));
   document.getElementById("cart-status-pill").textContent = statusLabel;
   document.getElementById("cart-source-pill").textContent = cart.catalog_source || cart.source;
   document.getElementById("cart-subtotal-pill").textContent = fmtInr(cart.subtotal);
   document.getElementById("cart-projected-pill").textContent =
     `${fmtInr(cart.projected_week_spend)} / ${fmtInr(cart.weekly_grocery_cap)}`;
   const activeCount = cart.items.filter((i) => !i.is_removed).length;
-  const isActiveState = cart.status === "draft" || cart.status === "approved" || cart.status === "synced";
+  const isActiveState =
+    cart.status === "draft" ||
+    cart.status === "approved" ||
+    cart.status === "synced" ||
+    cart.status === "synced_via_mcp";
   approveBtn.disabled = !(isActiveState && activeCount > 0);
   syncZeptoBtn.disabled = !(isActiveState && activeCount > 0);
 
@@ -1215,7 +1223,11 @@ function renderSmartCart() {
   if (cart.items.length === 0) {
     listEl.innerHTML = `<p class="muted">This cart has 0 active items. Click Auto-Build Draft Cart to rebuild.</p>`;
   } else {
-    const isEditable = cart.status === "draft" || cart.status === "approved" || cart.status === "synced";
+    const isEditable =
+      cart.status === "draft" ||
+      cart.status === "approved" ||
+      cart.status === "synced" ||
+      cart.status === "synced_via_mcp";
     listEl.innerHTML = cart.items
       .map((item) => `
         <div class="cart-item-card ${item.is_removed ? "removed" : ""}">
@@ -1875,7 +1887,7 @@ async function syncToZeptoAndPay({ allowFallback = false } = {}) {
       resultEl.innerHTML = `
         <div class="row-between" style="gap:10px;flex-wrap:wrap;">
           <div>
-            <strong>Synced to Zepto (${itemCount} item${itemCount === 1 ? "" : "s"}${totalPart})</strong>
+            <strong>Ready for MCP / Zepto Sync · Synced to Zepto (${itemCount} item${itemCount === 1 ? "" : "s"}${totalPart})</strong>
             <div style="margin-top:4px;">${capStatus}</div>
             ${res.fallback_reason ? `<div class="muted" style="margin-top:3px;font-size:0.82rem;">${escapeHtml(stripUuidClutter(res.fallback_reason))}</div>` : ""}
           </div>
@@ -1884,7 +1896,7 @@ async function syncToZeptoAndPay({ allowFallback = false } = {}) {
         ${itemLinksHtml}
       `;
       resultEl.classList.remove("hidden");
-      showToast(`Synced to Zepto (${itemCount} item${itemCount === 1 ? "" : "s"}${totalPart})`);
+      showToast(`Ready for MCP / Zepto Sync (${itemCount} item${itemCount === 1 ? "" : "s"}${totalPart})`);
       await refreshAllData();
       if (fallbackLiveCart) {
         renderLiveZeptoCart(fallbackLiveCart);

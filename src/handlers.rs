@@ -905,7 +905,7 @@ async fn build_overview_metrics(
         .db
         .get_smart_cart_for_user(user_id, None)
         .await?
-        .filter(|o| matches!(o.status.as_str(), "draft" | "approved" | "synced"));
+        .filter(|o| matches!(o.status.as_str(), "draft" | "approved" | "synced" | "synced_via_mcp"));
     let (active_cart_status, active_cart_subtotal) = if let Some(cart) = cart_opt {
         let items = state
             .db
@@ -1172,7 +1172,7 @@ pub async fn update_budget(
     Ok(Json(response))
 }
 
-fn current_week_bounds_utc() -> Result<(chrono::DateTime<Utc>, chrono::DateTime<Utc>), AppError> {
+pub(crate) fn current_week_bounds_utc() -> Result<(chrono::DateTime<Utc>, chrono::DateTime<Utc>), AppError> {
     let today = Utc::now().date_naive();
     let monday = today.week(Weekday::Mon).first_day();
     let next_monday = monday + ChronoDuration::days(7);
@@ -1188,7 +1188,7 @@ fn current_week_bounds_utc() -> Result<(chrono::DateTime<Utc>, chrono::DateTime<
     ))
 }
 
-async fn effective_weekly_grocery_cap(state: &AppState, user_id: &str) -> Result<f64, AppError> {
+pub(crate) async fn effective_weekly_grocery_cap(state: &AppState, user_id: &str) -> Result<f64, AppError> {
     if let Some(limit) = state.db.get_grocery_weekly_cap_override(user_id).await? {
         if limit > 0.0 {
             return Ok(limit);
@@ -1202,7 +1202,7 @@ async fn effective_weekly_grocery_cap(state: &AppState, user_id: &str) -> Result
     Ok(profile.weekly_grocery_cap)
 }
 
-fn evaluate_weekly_budget(weekly_cap: f64, projected_week_spend: f64) -> (bool, Option<String>) {
+pub(crate) fn evaluate_weekly_budget(weekly_cap: f64, projected_week_spend: f64) -> (bool, Option<String>) {
     if weekly_cap > 0.0 && projected_week_spend > weekly_cap {
         let over_by = projected_week_spend - weekly_cap;
         (
@@ -1801,7 +1801,7 @@ async fn mutate_smart_cart_item(
         .await?
         .ok_or(AppError::NotFound)?;
 
-    if !matches!(order.status.as_str(), "draft" | "approved" | "synced") {
+    if !matches!(order.status.as_str(), "draft" | "approved" | "synced" | "synced_via_mcp") {
         return Err(AppError::Conflict(
             "Only items in an active smart cart can be modified".to_string(),
         ));
@@ -2209,7 +2209,7 @@ pub async fn patch_smart_cart_cadence(
         .db
         .get_smart_cart_for_user(user_id, None)
         .await?
-        .filter(|o| matches!(o.status.as_str(), "draft" | "approved" | "synced"));
+        .filter(|o| matches!(o.status.as_str(), "draft" | "approved" | "synced" | "synced_via_mcp"));
 
     let mut updated_cart: Option<SmartCartView> = None;
 
@@ -2371,7 +2371,7 @@ pub async fn delete_smart_cart_cadence(
         .db
         .get_smart_cart_for_user(user_id, None)
         .await?
-        .filter(|o| matches!(o.status.as_str(), "draft" | "approved" | "synced"));
+        .filter(|o| matches!(o.status.as_str(), "draft" | "approved" | "synced" | "synced_via_mcp"));
 
     if let Some(ref order) = active_order {
         if let Some(existing_item) =
@@ -3062,7 +3062,7 @@ pub async fn confirm_smart_cart(
         .await?
         .ok_or(AppError::NotFound)?;
 
-    if !matches!(order.status.as_str(), "draft" | "approved" | "synced") {
+    if !matches!(order.status.as_str(), "draft" | "approved" | "synced" | "synced_via_mcp") {
         return Err(AppError::Conflict(
             "Smart cart must be active to confirm".to_string(),
         ));
@@ -3224,7 +3224,7 @@ async fn build_sandbox_account_proof(
             .db
             .get_smart_cart_for_user(&user.id, None)
             .await?
-            .filter(|o| matches!(o.status.as_str(), "synced" | "approved"))
+            .filter(|o| matches!(o.status.as_str(), "synced" | "approved" | "synced_via_mcp"))
         {
             recent_orders.push(ZeptoPastOrderSummary {
                 order_id: order.id.clone(),
@@ -3270,7 +3270,8 @@ async fn create_zepto_auth_url_for_user(
 
     let (oauth_state, code_verifier, code_challenge) = generate_pkce_and_state();
     let now = Utc::now();
-    if endpoints.client_registered {
+    let has_external_authorize = !endpoints.authorization_endpoint.trim().is_empty();
+    if has_external_authorize {
         let state_row = ZeptoOAuthStateRow {
             state: oauth_state.clone(),
             user_id: user_id.to_string(),
@@ -3284,7 +3285,7 @@ async fn create_zepto_auth_url_for_user(
         state.db.save_zepto_oauth_state(&state_row).await?;
     }
 
-    let auth_url = if endpoints.client_registered {
+    let auth_url = if has_external_authorize {
         build_zepto_authorize_url(&endpoints, &redirect_uri, &oauth_state, &code_challenge)
     } else {
         String::new()
@@ -3588,7 +3589,7 @@ pub async fn sync_smart_cart_to_zepto(
         .await?
         .ok_or(AppError::NotFound)?;
 
-    if !matches!(order.status.as_str(), "draft" | "approved" | "synced") {
+    if !matches!(order.status.as_str(), "draft" | "approved" | "synced" | "synced_via_mcp") {
         return Err(AppError::Conflict(
             "Cancelled smart cart cannot be synced to Zepto".to_string(),
         ));
@@ -3622,7 +3623,7 @@ pub async fn sync_smart_cart_to_zepto(
                 user_id,
                 order,
                 &active_items,
-                "Synced in local/sandbox Zepto mode (no whitelisted ZEPTO_CLIENT_ID configured)."
+                "Ready for MCP / Zepto Sync (validated locally; no auth.zepto.co.in redirect)."
                     .to_string(),
                 now,
             )
@@ -3636,7 +3637,7 @@ pub async fn sync_smart_cart_to_zepto(
                     user_id,
                     order,
                     &active_items,
-                    "Synced in local/sandbox Zepto mode (no Zepto OAuth token connected)."
+                    "Ready for MCP / Zepto Sync (validated locally without OAuth redirect)."
                         .to_string(),
                     now,
                 )
@@ -3646,7 +3647,7 @@ pub async fn sync_smart_cart_to_zepto(
             let auth_resp = create_zepto_auth_url_for_user(&state, user_id, &headers).await?;
             if !auth_resp.oauth_ready {
                 let reason = auth_resp.oauth_error.unwrap_or_else(|| {
-                    "Synced in local/sandbox Zepto mode (no whitelisted ZEPTO_CLIENT_ID configured)."
+                    "Ready for MCP / Zepto Sync (validated locally without auth.zepto.co.in redirect)."
                         .to_string()
                 });
                 return execute_demo_fallback_zepto_sync(
@@ -3870,7 +3871,7 @@ pub async fn create_zepto_checkout_link(
         .db
         .get_smart_cart_for_user(user_id, None)
         .await?
-        .filter(|o| matches!(o.status.as_str(), "draft" | "approved" | "synced"));
+        .filter(|o| matches!(o.status.as_str(), "draft" | "approved" | "synced" | "synced_via_mcp"));
 
     let active_items = if let Some(ref order) = active_order_opt {
         state
@@ -3921,7 +3922,7 @@ pub async fn create_zepto_checkout_link(
             let auth_resp = create_zepto_auth_url_for_user(&state, user_id, &headers).await?;
             let is_synced_fallback = active_order_opt
                 .as_ref()
-                .is_some_and(|o| o.status == "synced");
+                .is_some_and(|o| matches!(o.status.as_str(), "synced" | "synced_via_mcp"));
             if !auth_resp.oauth_ready || is_synced_fallback {
                 let subtotal: f64 = active_items.iter().map(|i| i.line_total).sum();
                 let live_cart = (!active_items.is_empty())
@@ -4221,7 +4222,7 @@ pub async fn get_zepto_order_status(
                 .db
                 .get_smart_cart_for_user(user_id, query.order_id.as_deref())
                 .await?
-                .filter(|o| matches!(o.status.as_str(), "synced" | "approved"));
+                .filter(|o| matches!(o.status.as_str(), "synced" | "approved" | "synced_via_mcp"));
             let items = if let Some(ref o) = order_opt {
                 let cart_items = state.db.list_smart_cart_items(user_id, &o.id, false).await?;
                 build_demo_live_zepto_cart(&cart_items, o.subtotal).items
